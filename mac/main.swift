@@ -285,23 +285,14 @@ final class ConfigStore {
 
     static func defaultPACs() -> [PACProfile] {
         [
-            PACProfile(name: "公司 PAC（示例）", url: "http://pac.corp.local/proxy.pac"),
-            PACProfile(name: "局域网直连 PAC", url: "http://192.168.1.1/proxy.pac")
+            PACProfile(name: "PAC 1", url: ""),
+            PACProfile(name: "PAC 2", url: "")
         ]
     }
 
     static func defaultConfigs() -> [NetConfig] {
         [
-            NetConfig(name: "自动获取 (DHCP)", mode: "dhcp"),
-            NetConfig(name: "静态 · 局域网 192.168.1.x",
-                      mode: "static",
-                      ip: "192.168.1.100", mask: "255.255.255.0", gateway: "192.168.1.1",
-                      dns: ["223.5.5.5", "119.29.29.29"]),
-            NetConfig(name: "静态 + 公司 PAC",
-                      mode: "static",
-                      ip: "10.0.0.50", mask: "255.255.255.0", gateway: "10.0.0.1",
-                      dns: ["10.0.0.1", "114.114.114.114"],
-                      searchDomains: ["corp.local"])
+            NetConfig(name: "自动获取 (DHCP)", mode: "dhcp")
         ]
     }
 }

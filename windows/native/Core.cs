@@ -269,16 +269,11 @@ namespace IpSwitcher
 
         static void Defaults()
         {
-            ConfigItem a = NewConfig("公司", "static");
-            a.Ip = "10.91.140.5"; a.Mask = "255.255.254.0"; a.Gateway = "10.91.140.1";
-            a.Dns = new List<string>(new string[] { "10.91.140.1" });
-            ConfigItem b = NewConfig("家里", "static");
-            b.Ip = "192.168.168.102"; b.Mask = "255.255.255.0"; b.Gateway = "192.168.168.1";
-            b.Dns = new List<string>(new string[] { "192.168.168.241" });
-            Configs = new List<ConfigItem>(new ConfigItem[] { a, b });
+            ConfigItem dhcp = NewConfig("自动获取 (DHCP)", "dhcp");
+            Configs = new List<ConfigItem>(new ConfigItem[] { dhcp });
 
-            PacItem p1 = new PacItem(); p1.Id = NewId(); p1.Name = "PAC（WAN）"; p1.Url = "https://www.wlgo.cc/st/go.js";
-            PacItem p2 = new PacItem(); p2.Id = NewId(); p2.Name = "PAC（LAN）"; p2.Url = "https://www.wlgo.cc/st/golan.js";
+            PacItem p1 = new PacItem(); p1.Id = NewId(); p1.Name = "PAC 1"; p1.Url = "";
+            PacItem p2 = new PacItem(); p2.Id = NewId(); p2.Name = "PAC 2"; p2.Url = "";
             Pacs = new List<PacItem>(new PacItem[] { p1, p2 });
             Setting.PacEnabled = false;
             Setting.PacId = p1.Id;
