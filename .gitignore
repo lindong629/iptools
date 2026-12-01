@@ -1,0 +1,26 @@
+# ---- 构建产物 / 旧包（不入库） ----
+dist/
+mac/IP切换器
+mac/IP切换器.app/
+windows/IP切换器.exe
+
+# ---- 旧版 v1.6（Go 启动器 + PowerShell/WinForms）遗留，仅本地保留 ----
+windows/src/
+windows/_hold/
+windows/build_windows.sh
+windows/使用说明.txt
+
+# ---- 备份与系统文件 ----
+*.bak-*
+.DS_Store
+Thumbs.db
+
+# ---- 本地规划笔记 / 旧版图标原件 ----
+发布GitHub-待办.md
+windows/app.ico
+mac/icon_1024.png
+mac/icon_raw.png
+
+# ---- 编辑器 / 临时 ----
+*.log
+*.tmp
