@@ -4425,7 +4425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     @objc func about() {
-        NSAlert.info("一个用于快速切换网络场景的本地工具。\n支持自动获取/静态 IP、多套场景，以及独立的 PAC 自动代理（可预定义多套、单独开关）。\n\n配置文件：\(ConfigStore.shared.storePath)", title: "IP 切换器")
+        NSAlert.info("一个用于快速切换网络场景的本地工具。\n版本 \(AppVersion)\n支持自动获取/静态 IP、多套场景，以及独立的 PAC 自动代理（可预定义多套、单独开关）。\n\n配置文件：\(ConfigStore.shared.storePath)", title: "IP 切换器")
     }
 
     func buildWindow() {

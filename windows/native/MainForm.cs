@@ -9,6 +9,7 @@ namespace IpSwitcher
 {
     public class MainForm : Form
     {
+        public const string AppVersion = "2.2";
         ComboBox cboAdapter;
         TextBox txtStatus;
         ListView lv;
@@ -26,7 +27,7 @@ namespace IpSwitcher
 
         public MainForm()
         {
-            Text = "IP 切换器";
+            Text = "IP 切换器 v" + AppVersion;
             ClientSize = new Size(1040, 656);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
