@@ -91,7 +91,7 @@ macOS：`~/Library/Application Support/IP切换器/configs.json`
 ```json
 {
   "configs": [ { "id": "...", "name": "...", "mode": "dhcp|static", "ip": "", "mask": "", "gateway": "", "dns": [], "searchDomains": [], "pacId": "", "pacEnabled": false } ],
-  "pacs":    [ { "id": "...", "name": "...", "url": "http://..." } ],
+  "pacs":    [ { "id": "...", "name": "...", "url": "" } ],
   "settings":{ "pacEnabled": false, "pacId": "", "sudoEnabled": false, "sudoVersion": "" }
 }
 ```

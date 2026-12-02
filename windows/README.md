@@ -43,7 +43,7 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 ```json
 {
   "configs": [ { "id": "...", "name": "...", "mode": "dhcp|static", "ip": "", "mask": "", "gateway": "", "dns": [], "searchDomains": [], "pacId": "", "pacEnabled": false } ],
-  "pacs":    [ { "id": "...", "name": "...", "url": "http://..." } ],
+  "pacs":    [ { "id": "...", "name": "...", "url": "" } ],
   "settings":{ "pacEnabled": false, "pacId": "" }
 }
 ```

@@ -1516,7 +1516,7 @@ final class PACManagerWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         urlField.font = NSFont.systemFont(ofSize: 13)
         urlField.isBezeled = true
         urlField.bezelStyle = .roundedBezel
-        urlField.placeholderString = "http://example.com/proxy.pac"
+        urlField.placeholderString = ""
         content.addSubview(urlField)
 
         let saveBtn = NSButton(title: "保存修改", target: self, action: #selector(savePressed))
