@@ -246,32 +246,26 @@ namespace IpSwitcher
             }
             Adapters.Invalidate();
             List<AdapterInfo> rows = Adapters.Physical();
-            string active = Adapters.ActiveAlias();
-
-            List<AdapterInfo> ordered = new List<AdapterInfo>();
-            foreach (AdapterInfo a in rows) if (a.Alias == active) ordered.Add(a);
-            foreach (AdapterInfo a in rows) if (a.Alias != active) ordered.Add(a);
+            Adapters.OrderByLink(rows);
 
             adapterMap.Clear();
             cboAdapter.BeginUpdate();
             cboAdapter.Items.Clear();
             int selectAt = -1;
-            foreach (AdapterInfo a in ordered)
+            foreach (AdapterInfo a in rows)
             {
                 string txt = a.Alias + " · " + a.Mode;
-                if (a.Up && a.Ip.Length > 0) txt += " · " + a.Ip;
+                if (a.LinkUp) txt += a.Ip.Length > 0 ? " · " + a.Ip : " · 已连接（无 IP）";
                 else txt += " · 未连接";
                 adapterMap[txt] = a.Alias;
                 cboAdapter.Items.Add(txt);
                 if (before.Length > 0 && a.Alias == before) selectAt = cboAdapter.Items.Count - 1;
             }
             cboAdapter.EndUpdate();
-            if (selectAt < 0 && active.Length > 0)
+            if (selectAt < 0)
             {
-                for (int i = 0; i < cboAdapter.Items.Count; i++)
-                {
-                    if (adapterMap[cboAdapter.Items[i].ToString()] == active) { selectAt = i; break; }
-                }
+                AdapterInfo def = Adapters.DefaultPick(rows);
+                if (def != null) selectAt = rows.IndexOf(def);
             }
             if (selectAt < 0 && cboAdapter.Items.Count > 0) selectAt = 0;
             if (selectAt >= 0) cboAdapter.SelectedIndex = selectAt;

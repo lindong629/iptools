@@ -475,11 +475,12 @@ enum NetTool {
                 if !v.isEmpty && v.lowercased() != "none" { ip = v }
             }
         }
-        var up = (ip != "—")
-        if !device.isEmpty, ip != "—" {
+        var link = false
+        if !device.isEmpty {
             let ifc = run("/sbin/ifconfig", [device]).output
-            if !ifc.isEmpty { up = ifc.contains("status: active") }
+            if !ifc.isEmpty { link = ifc.contains("status: active") }
         }
+        let up = device.isEmpty ? (ip != "—") : link
         return SvcInfo(mode: mode, ip: ip, up: up)
     }
 
@@ -4676,31 +4677,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     @objc func refreshServices() {
-        services = NetTool.services()
-        let activeDevice = NetTool.defaultDevice()
+        let all = NetTool.services()
+        var phys = all.filter { $0.device.hasPrefix("en") }
+        if phys.isEmpty { phys = all }
+        services = phys
+
+        var map: [String: NetTool.SvcInfo] = [:]
+        for s in services { map[s.name] = NetTool.info(service: s.name, device: s.device) }
+        serviceInfo = map
 
         if currentServiceName == nil || !services.contains(where: { $0.name == currentServiceName }) {
-            if let dev = activeDevice, let s = services.first(where: { $0.device == dev }) {
-                currentServiceName = s.name
-            } else {
-                currentServiceName = services.first?.name
-            }
+            currentServiceName = pickDefault()?.name
         }
         rebuildServicePopup()
         updateStatus()
         reloadPACRow()
     }
 
+    func isWifi(_ s: NetService) -> Bool {
+        let n = s.name.lowercased()
+        return n.contains("wi-fi") || n.contains("wifi") || n.contains("wlan")
+    }
+
+    /// 默认选中：物理链路已连接 → 有 IP → WiFi 网卡 → 第一块
+    func pickDefault() -> NetService? {
+        if let u = services.first(where: { serviceInfo[$0.name]?.up == true }) { return u }
+        if let i = services.first(where: { serviceInfo[$0.name]?.ip != "—" }) { return i }
+        if let w = services.first(where: { isWifi($0) }) { return w }
+        return services.first
+    }
+
     /// 重建网卡下拉：只保留物理网卡，一次展开全部，当前出口排第一并带 ● 标记
     func rebuildServicePopup() {
         guard let popup = servicePopup else { return }
         let active = NetTool.defaultDevice()
-        var phys = services.filter { $0.device.hasPrefix("en") }
-        if phys.isEmpty { phys = services }
-        services = phys
-        if let dev = active, let i = services.firstIndex(where: { $0.device == dev }), i > 0 {
-            let a = services.remove(at: i)
-            services.insert(a, at: 0)
+        services.sort { a, b in
+            let ua = serviceInfo[a.name]?.up ?? false
+            let ub = serviceInfo[b.name]?.up ?? false
+            if ua != ub { return ua }
+            let ia = serviceInfo[a.name]?.ip != "—"
+            let ib = serviceInfo[b.name]?.ip != "—"
+            if ia != ib { return ia }
+            return a.device == active && b.device != active
         }
         popup.removeAllItems()
         if services.isEmpty {
@@ -4719,7 +4737,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         if let n = currentServiceName, let idx = services.firstIndex(where: { $0.name == n }) {
             popup.selectItem(at: idx)
         } else {
-            currentServiceName = services[0].name
+            currentServiceName = pickDefault()?.name ?? services[0].name
             popup.selectItem(at: 0)
         }
         loadServiceInfo()
@@ -4730,7 +4748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         var base = s.device.isEmpty ? s.name : "\(s.name)（\(s.device)）"
         if let i = serviceInfo[s.name] {
             base += " · \(i.mode)"
-            base += i.up ? " · \(i.ip)" : " · 未连接"
+            if i.up { base += i.ip == "—" ? " · 已连接（无 IP）" : " · \(i.ip)" }
+            else { base += " · 未连接" }
         } else {
             base += " · 读取中…"
         }
@@ -4753,7 +4772,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         var t = s.device.isEmpty ? s.name : "\(s.name)（\(s.device)）"
         if let i = serviceInfo[s.name] {
             t += " · \(i.mode)"
-            t += i.up ? " · \(i.ip)" : " · 未连接"
+            if i.up { t += i.ip == "—" ? " · 已连接（无 IP）" : " · \(i.ip)" }
+            else { t += " · 未连接" }
         } else {
             t += " · 读取中…"
         }

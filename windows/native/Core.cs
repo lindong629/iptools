@@ -383,6 +383,7 @@ namespace IpSwitcher
         public int IfIndex = 0;
         public bool Enabled = false;
         public bool Up = false;
+        public bool LinkUp = false;
         public string Mode = "DHCP";
         public string Ip = "";
         public string Mask = "";
@@ -445,7 +446,7 @@ namespace IpSwitcher
             List<AdapterInfo> rows = new List<AdapterInfo>();
             try
             {
-                string q1 = "SELECT Index, NetConnectionID, Name, NetEnabled, PhysicalAdapter FROM Win32_NetworkAdapter WHERE NetConnectionID IS NOT NULL";
+                string q1 = "SELECT Index, NetConnectionID, Name, NetEnabled, PhysicalAdapter, NetConnectionStatus FROM Win32_NetworkAdapter WHERE NetConnectionID IS NOT NULL";
                 List<Dictionary<string, object>> adapters = Wmi.Query(q1);
                 List<Dictionary<string, object>> confs = Wmi.Query("SELECT Index, InterfaceIndex, DHCPEnabled, IPAddress, IPSubnet, DefaultIPGateway, DNSServerSearchOrder, IPConnectionMetric, DNSDomain, WINSPrimaryServer, WINSSecondaryServer FROM Win32_NetworkAdapterConfiguration");
                 Dictionary<int, Dictionary<string, object>> confMap = new Dictionary<int, Dictionary<string, object>>();
@@ -504,6 +505,8 @@ namespace IpSwitcher
                         info.Up = false;
                         if (info.IfIndex == 0) info.IfIndex = 0;
                     }
+                    int ncs = Wmi.Int(a, "NetConnectionStatus");
+                    info.LinkUp = ncs == 2;
                     info.Physical = physical;
                     rows.Add(info);
                 }
@@ -535,6 +538,34 @@ namespace IpSwitcher
             }
             catch { }
             return "";
+        }
+
+        public static bool IsWifi(AdapterInfo a)
+        {
+            string s = (a.Alias + " " + a.Description).ToLowerInvariant();
+            return s.Contains("wi-fi") || s.Contains("wifi") || s.Contains("wlan") || s.Contains("wireless");
+        }
+
+        /// 排序：物理链路已连接优先，其次有 IP，最后按索引
+        public static void OrderByLink(List<AdapterInfo> rows)
+        {
+            rows.Sort(delegate (AdapterInfo x, AdapterInfo y)
+            {
+                int l = y.LinkUp.CompareTo(x.LinkUp);
+                if (l != 0) return l;
+                int i = (y.Ip.Length > 0).CompareTo(x.Ip.Length > 0);
+                if (i != 0) return i;
+                return x.Index.CompareTo(y.Index);
+            });
+        }
+
+        /// 默认选中：物理链路已连接 → 有 IP → WiFi 网卡 → 第一块
+        public static AdapterInfo DefaultPick(List<AdapterInfo> rows)
+        {
+            foreach (AdapterInfo a in rows) if (a.LinkUp) return a;
+            foreach (AdapterInfo a in rows) if (a.Ip.Length > 0) return a;
+            foreach (AdapterInfo a in rows) if (IsWifi(a)) return a;
+            return rows.Count > 0 ? rows[0] : null;
         }
     }
 
