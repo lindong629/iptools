@@ -27,13 +27,13 @@ jobs:
           & $csc /nologo /target:winexe /win32icon:app.ico /r:System.Management.dll /r:System.Web.Extensions.dll /out:IP切换器.exe MainForm.cs Core.cs Program.cs Tools.cs NetCalc.cs Socks.cs
 
       - name: Package zip
-        run: Compress-Archive -Path "IP切换器.exe" -DestinationPath "../IP切换器-windows-v2.2.zip" -Force
+        run: Compress-Archive -Path "IP切换器.exe" -DestinationPath "../IPSwitcher-windows-v2.2.zip" -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IP切换器-windows-v2.2
-          path: windows/IP切换器-windows-v2.2.zip
+          name: IPSwitcher-windows-v2.2
+          path: windows/IPSwitcher-windows-v2.2.zip
 
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -42,6 +42,6 @@ jobs:
           name: IP 切换器
           body: |
             由 GitHub Actions 自动构建：
-            - macOS：IP切换器-mac-1.2.zip（解压得到 .app）
-            - Windows：IP切换器-windows-v2.2.zip（单文件 exe）
-          files: windows/IP切换器-windows-v2.2.zip
+            - macOS：IPSwitcher-mac-1.2.zip（解压得到 .app）
+            - Windows：IPSwitcher-windows-v2.2.zip（单文件 exe）
+          files: windows/IPSwitcher-windows-v2.2.zip
