@@ -18,16 +18,18 @@ struct AppSettings: Codable {
     var pacId: String = ""
     var sudoEnabled: Bool = false
     var sudoVersion: String = ""
+    var wakeReapply: Bool = true
 
     init() {}
-    init(pacEnabled: Bool, pacId: String, sudoEnabled: Bool = false, sudoVersion: String = "") {
+    init(pacEnabled: Bool, pacId: String, sudoEnabled: Bool = false, sudoVersion: String = "", wakeReapply: Bool = true) {
         self.pacEnabled = pacEnabled
         self.pacId = pacId
         self.sudoEnabled = sudoEnabled
         self.sudoVersion = sudoVersion
+        self.wakeReapply = wakeReapply
     }
 
-    enum CodingKeys: String, CodingKey { case pacEnabled, pacId, sudoEnabled, sudoVersion }
+    enum CodingKeys: String, CodingKey { case pacEnabled, pacId, sudoEnabled, sudoVersion, wakeReapply }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -35,6 +37,7 @@ struct AppSettings: Codable {
         pacId = try c.decodeIfPresent(String.self, forKey: .pacId) ?? ""
         sudoEnabled = try c.decodeIfPresent(Bool.self, forKey: .sudoEnabled) ?? false
         sudoVersion = try c.decodeIfPresent(String.self, forKey: .sudoVersion) ?? ""
+        wakeReapply = try c.decodeIfPresent(Bool.self, forKey: .wakeReapply) ?? true
     }
 }
 
@@ -4216,10 +4219,12 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 final class SudoSettingsWindow: NSObject {
     let win: NSWindow
     let statusLabel: NSTextField
+    let wakeCheck: NSButton
     var onDismiss: (() -> Void)?
 
     override init() {
         statusLabel = makeLabel("", size: 12, bold: true)
+        wakeCheck = NSButton(checkboxWithTitle: "睡眠唤醒后自动重新应用上次场景（需开启免密授权）", target: nil, action: nil)
         win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 340),
                        styleMask: [.titled], backing: .buffered, defer: false)
         win.title = "免密授权"
@@ -4245,6 +4250,12 @@ final class SudoSettingsWindow: NSObject {
         body.frame = NSRect(x: 20, y: 110, width: 520, height: 150)
         content.addSubview(body)
 
+        wakeCheck.target = self
+        wakeCheck.action = #selector(wakeChanged)
+        wakeCheck.font = NSFont.systemFont(ofSize: 12)
+        wakeCheck.frame = NSRect(x: 20, y: 76, width: 520, height: 22)
+        content.addSubview(wakeCheck)
+
         let enableBtn = NSButton(title: "启用免密", target: self, action: #selector(enablePressed))
         enableBtn.frame = NSRect(x: 20, y: 30, width: 110, height: 32)
         enableBtn.keyEquivalent = "\r"
@@ -4265,6 +4276,7 @@ final class SudoSettingsWindow: NSObject {
 
     func refreshStatus() {
         let st = ConfigStore.shared.settings
+        wakeCheck.state = st.wakeReapply ? .on : .off
         if st.sudoEnabled && st.sudoVersion == AppVersion && SudoGrant.isWorking() {
             statusLabel.stringValue = "状态：已启用免密（程序版本 \(AppVersion)）"
             statusLabel.textColor = .systemGreen
@@ -4275,6 +4287,12 @@ final class SudoSettingsWindow: NSObject {
             statusLabel.stringValue = "状态：未启用（每次切换会弹一次密码）"
             statusLabel.textColor = .secondaryLabelColor
         }
+    }
+
+    @objc func wakeChanged() {
+        var st = ConfigStore.shared.settings
+        st.wakeReapply = (wakeCheck.state == .on)
+        ConfigStore.shared.settings = st
     }
 
     @objc func enablePressed() {
@@ -4339,6 +4357,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var displayAssertion: IOPMAssertionID = 0
     var displayBtn: NSButton!
 
+    /// 最近一次成功应用的场景（用于睡眠唤醒后自动重应用）
+    var lastApplyService: String?
+    var lastApplyConfigId: String?
+
 
     var window: NSWindow!
     var servicePopup: NSPopUpButton!
@@ -4372,6 +4394,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         NotificationCenter.default.addObserver(self, selector: #selector(configsChanged),
                                                name: .init("configsChanged"), object: nil)
 
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemDidWake),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
+
         if ProcessInfo.processInfo.environment["IPS_DEBUG_EDITOR"] == "1",
            let last = ConfigStore.shared.configs.last {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -4396,6 +4421,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// 睡眠唤醒后自动重新应用上次场景，解决静态 IP 唤醒后接口/路由未自动恢复导致断网的问题
+    @objc func systemDidWake() {
+        guard ConfigStore.shared.settings.wakeReapply else { return }
+        guard let svc = lastApplyService, let cid = lastApplyConfigId else { return }
+        guard let cfg = ConfigStore.shared.configs.first(where: { $0.id == cid }) else { return }
+        guard SudoGrant.effective() else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                self.statusTextView?.string = "🔔 已从睡眠唤醒：未开启免密授权，已跳过自动重应用（可手动点「应用此配置」）。"
+            }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            let pacURL = ConfigStore.shared.pacProfile(id: cfg.pacId)?.url
+            let script = NetTool.applyScript(cfg, service: svc, pacURL: pacURL, useSudo: true)
+            DispatchQueue.global().async {
+                let result = NetTool.executeScript(script, useSudo: true)
+                DispatchQueue.main.async {
+                    if result.ok {
+                        self.statusTextView?.string = "🔔 已从睡眠唤醒，自动重新应用「\(cfg.name)」到 \(svc)"
+                        self.loadServiceInfo()
+                        self.reloadPACRow()
+                    } else {
+                        let msg = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.statusTextView?.string = "🔔 唤醒后自动重应用失败：\(msg.isEmpty ? "执行失败" : msg)"
+                    }
+                }
+            }
+        }
+    }
 
     func setupMenu() {
         let main = NSMenu()
@@ -5038,6 +5093,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             DispatchQueue.main.async {
                 if result.ok {
                     self.statusTextView.string = "✅ 已应用「\(cfg.name)」到 \(svc)"
+                    self.lastApplyService = svc
+                    self.lastApplyConfigId = cfg.id
                     self.reloadPACRow()
                     self.loadServiceInfo()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
