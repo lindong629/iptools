@@ -89,7 +89,11 @@ namespace IpSwitcher
 
                 List<string[]> pairs = new List<string[]>();
                 pairs.Add(new string[] { "获取方式", a.Mode == "DHCP" ? "自动（DHCP）" : "手动" });
-                pairs.Add(new string[] { "IP 地址", a.Ip.Length > 0 ? a.Ip : "（未配置）" });
+                string ipText;
+                if (a.Ip.Length > 0) ipText = a.Ip;
+                else if (a.Mode == "DHCP" && a.LinkUp) ipText = "—（正在获取 DHCP 租约…）";
+                else ipText = "（未配置）";
+                pairs.Add(new string[] { "IP 地址", ipText });
 
                 int bits = -1;
                 int? mb = IpUtil.MaskBits(a.Mask);

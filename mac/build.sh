@@ -25,8 +25,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundleDisplayName</key><string>IP 切换器</string>
 	<key>CFBundleExecutable</key><string>IP切换器</string>
 	<key>CFBundleIdentifier</key><string>com.lindong.ipswitcher</string>
-	<key>CFBundleVersion</key><string>2.4</string>
-	<key>CFBundleShortVersionString</key><string>2.4</string>
+	<key>CFBundleVersion</key><string>2.5</string>
+	<key>CFBundleShortVersionString</key><string>2.5</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>

@@ -1,4 +1,4 @@
-# IP 切换器 · Windows 版（v2.4）
+# IP 切换器 · Windows 版（v2.5）
 
 原生 C# / WinForms 程序，.NET Framework 4.x，`csc` 单文件编译，无需安装。与 macOS 版功能对齐：物理网卡列表、场景配置（DHCP / 静态）、独立 PAC 代理模块、屏幕常亮、网络工具箱（11 个页签）。
 
@@ -10,6 +10,7 @@
 - **场景配置**：自动获取 IP（DHCP）或手动设置静态 IP，字段含 IP、掩码、网关、DNS、搜索域；新建 / 复制 / 编辑 / 改名 / 删除，持久化保存。
 - **PAC 独立模块**：主页启用勾选 + PAC 下拉 + 「应用 PAC」+「管理 PAC…」；场景编辑里下拉选择并勾选「应用时启用」，未勾选则不改动系统 PAC。
 - **屏幕常亮**：`SetThreadExecutionState` 一键阻止显示器空闲休眠，退出自动释放。
+- **应用后自动刷新状态（v2.5）**：应用配置后每 0.8 秒自动刷新，拿到 IP 后再等 3 拍（约 2.4 秒，让 DNS 跟上），最长 20 秒；DHCP 租约未到时 IP 显示「—（正在获取 DHCP 租约…）」，超时给出提示。
 - **网络工具箱（11 页签）**：TCP 探测、UDP 探测、子网换算、路由汇总、TCP / UDP 会话、ICMP、端口扫描、主机扫描、WHOIS、DNS、Traceroute。
   - 主机扫描：并发 Ping 显示存活主机 IP / 时延 / MAC / 厂商（OUI 表 `data/oui.csv` 以嵌入资源打包），MAC 自动补齐缩写前导 0，支持导出 CSV。
   - 输入框支持粘贴批量数据，自动去掉换行 / 制表符 / 首尾空白；回车即开始探测。
@@ -22,6 +23,7 @@ cd windows\native
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /win32icon:app.ico `
   /r:System.Management.dll /r:System.Web.Extensions.dll `
+  /resource:..\..\data\oui.csv,oui.csv `
   /out:IP切换器.exe MainForm.cs Core.cs Program.cs Tools.cs NetCalc.cs Socks.cs
 ```
 

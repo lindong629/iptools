@@ -9,7 +9,7 @@ namespace IpSwitcher
 {
     public class MainForm : Form
     {
-        public const string AppVersion = "2.4";
+        public const string AppVersion = "2.5";
         ComboBox cboAdapter;
         TextBox txtStatus;
         ListView lv;
@@ -21,6 +21,9 @@ namespace IpSwitcher
         Label lblPACState;
         Button btnTools;
         Timer refreshTimer;
+        Timer applyPollTimer;
+        int applyPollTicks = 0;
+        int applyPollStable = 0;
         bool awakeOn = false;
         Dictionary<string, string> adapterMap = new Dictionary<string, string>();
         List<ConfigItem> viewConfigs = new List<ConfigItem>();
@@ -181,6 +184,10 @@ namespace IpSwitcher
                 RefreshAll(false);
             };
 
+            applyPollTimer = new Timer();
+            applyPollTimer.Interval = 800;
+            applyPollTimer.Tick += delegate { ApplyPollTick(); };
+
             Load += delegate
             {
                 RefreshAll(false);
@@ -286,6 +293,33 @@ namespace IpSwitcher
             txtStatus.Text = "正在读取…";
             Application.DoEvents();
             txtStatus.Text = StatusText.Build(alias);
+        }
+
+        /// 应用配置后的自动刷新：切到 DHCP 后系统通常要过几秒才拿到租约，
+        /// 以前 1.6 秒只刷新一次，会读到没有地址的状态且不再更新。
+        /// 现在每 0.8 秒刷新一次，拿到 IP 后再等 3 拍（约 2.4 秒，让 DNS 跟上）停止，最长 20 秒。
+        void ApplyPollTick()
+        {
+            applyPollTimer.Stop();
+            applyPollTicks++;
+            RefreshAll(false);
+            UpdateStatus();
+            string alias = SelectedAlias();
+            bool hasIp = false;
+            if (alias.Length > 0)
+            {
+                foreach (AdapterInfo x in Adapters.All())
+                    if (x.Alias == alias && x.Ip.Length > 0) { hasIp = true; break; }
+            }
+            if (hasIp) applyPollStable++; else applyPollStable = 0;
+            if (hasIp && applyPollStable >= 3) return;
+            if (applyPollTicks >= 25)
+            {
+                if (!hasIp)
+                    txtStatus.AppendText(Environment.NewLine + Environment.NewLine + "⚠️ 已等待 20 秒仍未获取到地址：请检查网线 / Wi-Fi 是否连接，或该网络是否有 DHCP 服务（或点「刷新」重试）。");
+                return;
+            }
+            applyPollTimer.Start();
         }
 
         string SelectedAlias()
@@ -414,7 +448,18 @@ namespace IpSwitcher
                 }
                 RefreshTopPac();
                 refreshTimer.Stop();
-                refreshTimer.Start();
+                if (r.PacOnly)
+                {
+                    refreshTimer.Start();
+                }
+                else
+                {
+                    // 应用配置后每 0.8 秒轮询刷新状态，等 DHCP 租约 / DNS 就绪
+                    applyPollTicks = 0;
+                    applyPollStable = 0;
+                    applyPollTimer.Stop();
+                    applyPollTimer.Start();
+                }
             }
             catch (Exception ex)
             {

@@ -2,7 +2,7 @@ import Cocoa
 import IOKit.pwr_mgt
 
 /// 程序版本号；免密授权与版本绑定，换版本后需要重新授权
-let AppVersion = "2.4"
+let AppVersion = "2.5"
 
 // ==================== 数据模型 ====================
 
@@ -1283,17 +1283,31 @@ enum NetTool {
     }
 
     static func status(service: String, device: String = "") -> String {
+        let out = run("/usr/sbin/networksetup", ["-getinfo", service]).output
         var map: [String: String] = [:]
-        for raw in run("/usr/sbin/networksetup", ["-getinfo", service]).output.split(separator: "\n") {
+        var modeLine = ""
+        for raw in out.split(separator: "\n") {
             let line = String(raw)
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if !trimmedLine.isEmpty && modeLine.isEmpty { modeLine = trimmedLine }
             guard let r = line.range(of: ":") else { continue }
             let k = line[line.startIndex..<r.lowerBound].trimmingCharacters(in: .whitespaces)
             let v = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
             if !k.isEmpty { map[k] = v.isEmpty ? "—" : v }
         }
+        let ipVal = map["IP address"] ?? "—"
+        let noIP = ipVal == "—" || ipVal.lowercased() == "none"
+        // 首行说明配置方式：「DHCP Configuration」/「Manual Configuration」
+        let isDHCP = modeLine.uppercased().contains("DHCP")
         var parts: [String] = []
         parts.append("服务：\(service)")
-        parts.append("IP 地址：\(map["IP address"] ?? "—")")
+        if isDHCP && noIP {
+            // 切到 DHCP 后要过 2~6 秒才拿到租约，这期间 getinfo 根本不输出 IP / 子网掩码 / 路由器 行，
+            // 以前直接显示三个「—」，看起来像配置没生效
+            parts.append("IP 地址：—（正在获取 DHCP 租约…）")
+        } else {
+            parts.append("IP 地址：\(ipVal)")
+        }
         parts.append("子网掩码：\(map["Subnet mask"] ?? "—")")
         parts.append("路由器：\(map["Router"] ?? "—")")
         if let v6 = map["IPv6 IP address"], !v6.isEmpty, v6.lowercased() != "none" {
@@ -1337,6 +1351,19 @@ enum NetTool {
                 parts.append("搜索域（\(sdEff.source)）：" + sdEff.list.joined(separator: ", "))
             } else {
                 parts.append("搜索域：—")
+            }
+        }
+        if isDHCP && noIP {
+            var linkDown = false
+            if !device.isEmpty {
+                let ifc = run("/sbin/ifconfig", [device], timeout: 5).output
+                linkDown = ifc.contains("status: inactive")
+            }
+            parts.append("")
+            if linkDown {
+                parts.append("⚠️ 网卡当前未连接（网线 / Wi-Fi 断开）。配置已是 DHCP，连接后会自动获取地址。")
+            } else {
+                parts.append("⏳ 正在等待 DHCP 分配地址，界面会自动刷新，无需手动操作。")
             }
         }
         if device.isEmpty {
@@ -4820,6 +4847,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var lastApplyService: String?
     var lastApplyConfigId: String?
 
+    /// 应用配置后的自动刷新（等 DHCP 租约 / DNS 就绪）
+    var postApplyTimer: Timer?
+    var postApplyElapsed: Double = 0
+    var postApplyStable: Int = 0
+
 
     var window: NSWindow!
     var servicePopup: NSPopUpButton!
@@ -4902,6 +4934,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                         self.statusTextView?.string = "🔔 已从睡眠唤醒，自动重新应用「\(cfg.name)」到 \(svc)"
                         self.loadServiceInfo()
                         self.reloadPACRow()
+                        self.updateStatus()
+                        self.startPostApplyRefresh()
                     } else {
                         let msg = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                         self.statusTextView?.string = "🔔 唤醒后自动重应用失败：\(msg.isEmpty ? "执行失败" : msg)"
@@ -5322,26 +5356,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         guard let name = servicePopup.selectedItem?.representedObject as? String,
               let s = services.first(where: { $0.name == name }) else { return }
         currentServiceName = s.name
+        postApplyTimer?.invalidate()
+        postApplyTimer = nil
         updateStatus()
         reloadPACRow()
     }
 
     var currentService: String? { currentServiceName }
 
-    func updateStatus() {
+    func updateStatus(onResult: ((String) -> Void)? = nil) {
         guard let svc = currentService else {
             statusTextView.string = "未找到可用网络服务"
+            onResult?("")
             return
         }
         DispatchQueue.global().async {
             let dev = self.services.first(where: { $0.name == svc })?.device ?? ""
             let text = NetTool.status(service: svc, device: dev)
             DispatchQueue.main.async {
-                guard self.currentService == svc else { return }
+                guard self.currentService == svc else { onResult?(""); return }
                 self.statusTextView.string = text
                 self.statusTextView.scrollToBeginningOfDocument(nil)
+                onResult?(text)
             }
         }
+    }
+
+    /// 应用配置后自动轮询刷新状态。
+    /// 切到 DHCP 后系统通常 2~6 秒才拿到租约，以前只在 1.5 秒刷新一次，
+    /// 读到的是租约未到时的空状态（IP / 掩码 / 路由器 / DNS 全显示 —）且之后不再更新。
+    /// 现在每 0.5 秒刷新一次：拿到 IP 后再等 3 拍（约 1.5 秒，让 DNS / 搜索域跟上）停止，最长 20 秒。
+    func startPostApplyRefresh() {
+        postApplyTimer?.invalidate()
+        postApplyElapsed = 0
+        postApplyStable = 0
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self = self else { timer.invalidate(); return }
+            self.postApplyElapsed += 0.5
+            self.loadServiceInfo()
+            self.updateStatus { [weak self] text in
+                guard let self = self else { return }
+                let missing = text.isEmpty || text.contains("IP 地址：—")
+                if missing { self.postApplyStable = 0 } else { self.postApplyStable += 1 }
+                let settled = !missing && self.postApplyStable >= 3
+                let timedOut = self.postApplyElapsed >= 20
+                guard settled || timedOut else { return }
+                timer.invalidate()
+                if self.postApplyTimer === timer { self.postApplyTimer = nil }
+                if timedOut {
+                    var linkDown = false
+                    if let dev = self.services.first(where: { $0.name == self.currentService })?.device, !dev.isEmpty {
+                        linkDown = NetTool.run("/sbin/ifconfig", [dev], timeout: 5).output.contains("status: inactive")
+                    }
+                    if missing && linkDown {
+                        self.statusTextView.string += "\n\n⚠️ 已等待 20 秒仍未获取到地址：网卡未连接，请检查网线 / Wi-Fi。"
+                    } else if missing {
+                        self.statusTextView.string += "\n\n⚠️ 已等待 20 秒仍未获取到地址：请检查该网络是否有 DHCP 服务（或点「刷新状态」重试）。"
+                    }
+                }
+            }
+        }
+        postApplyTimer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     // MARK: 免密授权
@@ -5494,6 +5570,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             return
         }
 
+        postApplyTimer?.invalidate()
+        postApplyTimer = nil
         let useSudo = SudoGrant.effective()
         let script = NetTool.pacScript(service: svc, url: url, enable: enable, useSudo: useSudo)
 
@@ -5543,6 +5621,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
 
         let pacURL = ConfigStore.shared.pacProfile(id: cfg.pacId)?.url
+        postApplyTimer?.invalidate()
+        postApplyTimer = nil
         let useSudo = SudoGrant.effective()
         let script = NetTool.applyScript(cfg, service: svc, pacURL: pacURL, useSudo: useSudo)
 
@@ -5556,10 +5636,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                     self.lastApplyConfigId = cfg.id
                     self.reloadPACRow()
                     self.loadServiceInfo()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        self.updateStatus()
-                        self.loadServiceInfo()
-                    }
+                    self.updateStatus()
+                    self.startPostApplyRefresh()
                 } else {
                     let msg = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
                     let tip = msg.isEmpty

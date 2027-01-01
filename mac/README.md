@@ -1,9 +1,9 @@
-# IP 切换器（macOS 2.4）
+# IP 切换器（macOS 2.5）
 
 一个本地小工具：**自动识别当前活动网卡**，把预定义好的网络场景一键应用上去。
 支持自动获取 / 静态设置、多套场景方案、自定义配置名称，字段含 IP、掩码、网关、DNS、搜索域，以及**独立的 PAC 自动代理模块**。
 
-> Windows 版（v2.4，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
+> Windows 版（v2.5，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
 
 ---
 
@@ -175,7 +175,12 @@ mac/IP切换器 --ssh-roundtrip ~/.ssh/config        # 只读校对真实配置�
 
 ## 八、Windows 版
 
-Windows 版（v2.4，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+Windows 版（v2.5，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+
+## v2.5 变更
+
+- 修复「切到 DHCP 后状态显示全是 —」：`networksetup -setdhcp` 后系统要 2~6 秒才拿到租约，期间 `-getinfo` 不输出 IP / 掩码 / 路由器行；原先只在 1.5 秒后刷新一次，读到空状态后不再更新。现在应用后每 0.5 秒自动刷新，拿到 IP 后再等 3 拍（约 1.5 秒，让 DNS / 搜索域跟上），最长 20 秒；等待期间 IP 显示「—（正在获取 DHCP 租约…）」并提示稍候自动刷新；网卡未连接 / 超时未拿到地址时给出警告。睡眠唤醒自动重应用后也走同样的自动刷新。
+- 版本统一：macOS 与 Windows 同号 2.5（升级后 macOS 需重新做一次免密授权）。
 
 ## v2.4 变更
 

@@ -4,13 +4,14 @@
 
 | 平台 | 版本 | 技术栈 | 配置文件 |
 |---|---|---|---|
-| macOS | 2.4 | Swift / AppKit（单文件 `main.swift`） | `~/Library/Application Support/IP切换器/configs.json` |
-| Windows | v2.4 | C# / WinForms（.NET Framework 4.x，`csc` 编译） | `%APPDATA%\IP切换器\configs.json` |
+| macOS | 2.5 | Swift / AppKit（单文件 `main.swift`） | `~/Library/Application Support/IP切换器/configs.json` |
+| Windows | v2.5 | C# / WinForms（.NET Framework 4.x，`csc` 编译） | `%APPDATA%\IP切换器\configs.json` |
 
 ## 功能
 
 - **物理网卡列表**：一次展开列出全部物理网卡，每项带「获取方式 · 当前 IP · 连接状态」，当前出口按默认路由排第一并高亮；VPN / Bridge 等虚拟服务不列出。
 - **场景配置**：自动获取 IP（DHCP）或手动设置静态 IP，含 IP、掩码、网关、DNS、搜索域；支持新建 / 复制 / 编辑 / 改名 / 删除，持久化保存。
+- **应用后自动刷新状态**：切换场景（尤其切到 DHCP）后每 0.5 秒自动刷新状态，拿到租约后再等约 1.5 秒让 DNS / 搜索域跟上；等待期间显示「正在获取 DHCP 租约…」，超过 20 秒未拿到会给出提示（不再出现切换后满屏「—」且不再更新）。
 - **PAC 自动代理（独立模块）**：主页单独的启用勾选 + PAC 下拉 + 「应用 PAC」；「管理 PAC…」维护多套 PAC（名称 + 地址）；场景可选择应用时是否顺带切换 PAC。
 - **屏幕常亮**：一键阻止显示器空闲休眠（退出自动释放，锁屏 / 合盖仍按系统设置）。
 - **网络工具箱**：TCP 探测、UDP 探测、子网换算、路由汇总、TCP / UDP 会话、ICMP、端口扫描、主机扫描、WHOIS、DNS、Traceroute，共 11 个页签。
@@ -65,8 +66,8 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 ## CI 与发布
 
 - 推送到 `main` 或提 PR：两个工作流分别在 `macos-latest` / `windows-latest` 上构建，上传 **artifact**（不发 Release）。
-- 打 `v*` 标签（如 `v2.4.0`）：构建完成后自动把 macOS zip 与 Windows zip 挂到对应 Release 附件。
-- 版本口径：双端统一为 **2.4**（macOS 与 Windows 同号）；macOS 的免密授权与版本号绑定，换版本后需重新授权一次。
+- 打 `v*` 标签（如 `v2.5.0`）：构建完成后自动把 macOS zip 与 Windows zip 挂到对应 Release 附件。
+- 版本口径：双端统一为 **2.5**（macOS 与 Windows 同号）；macOS 的免密授权与版本号绑定，换版本后需重新授权一次。
 
 ## 平台差异与限制
 
