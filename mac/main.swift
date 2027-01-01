@@ -2,7 +2,7 @@ import Cocoa
 import IOKit.pwr_mgt
 
 /// 程序版本号；免密授权与版本绑定，换版本后需要重新授权
-let AppVersion = "1.2"
+let AppVersion = "2.3"
 
 // ==================== 数据模型 ====================
 
@@ -393,8 +393,12 @@ enum NetTool {
         } catch {
             return (-1, "无法执行 \(path)：\(error.localizedDescription)")
         }
+        // 超时看门狗：到点仍未结束就终止，避免 readDataToEndOfFile 一直阻塞（如 arp / whois 卡住）
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(1, timeout), execute: killer)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        killer.cancel()
         return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
@@ -3000,7 +3004,18 @@ enum HostScan {
 
     /// 读 ARP 表：IP → MAC
     static func arpTable() -> [String: String] {
-        let out = NetTool.run("/usr/sbin/arp", ["-a"]).output
+        // 必须用 -n（数字模式）：arp -a 会对表里查不到名字的条目做反查 DNS，在部分网络下会卡 90 秒以上甚至拿不到结果
+        let direct = NetTool.run("/usr/sbin/arp", ["-an"], timeout: 8).output
+        var map = parseArpText(direct)
+        if map.isEmpty {
+            // macOS 26 起 GUI 进程直接执行 arp -an 会拿到空表（系统把邻居表对非会话进程隐藏），
+            // 改由 launchd 代跑同样的命令再读结果文件
+            map = parseArpText(arpViaLaunchd())
+        }
+        return map
+    }
+
+    private static func parseArpText(_ out: String) -> [String: String] {
         var map: [String: String] = [:]
         for raw in out.split(separator: "\n") {
             let line = String(raw)
@@ -3013,6 +3028,30 @@ enum HostScan {
             if mac.contains(":") { map[ip] = mac }
         }
         return map
+    }
+
+    /// 经 launchd 执行 `arp -an` 并返回输出（结果文件用 mv 原子落地，避免读到半截）
+    private static func arpViaLaunchd() -> String {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let label = "com.lindong.ipswitcher.arp.\(pid).\(Int(Date().timeIntervalSince1970 * 1000))"
+        let dir = NSTemporaryDirectory()
+        let tmp = dir + "ipswitcher_arp_\(pid).txt"
+        let part = tmp + ".part"
+        try? FileManager.default.removeItem(atPath: tmp)
+        try? FileManager.default.removeItem(atPath: part)
+        let cmd = "/usr/sbin/arp -an > '\(part)' 2>&1; mv -f '\(part)' '\(tmp)'"
+        NetTool.run("/bin/launchctl", ["submit", "-l", label, "--", "/bin/sh", "-c", cmd], timeout: 8)
+        var out = ""
+        for _ in 0..<40 {
+            if let t = try? String(contentsOfFile: tmp, encoding: .utf8), !t.isEmpty {
+                out = t
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        NetTool.run("/bin/launchctl", ["remove", label], timeout: 3)
+        try? FileManager.default.removeItem(atPath: tmp)
+        return out
     }
 }
 

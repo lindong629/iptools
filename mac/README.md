@@ -1,9 +1,9 @@
-# IP 切换器（macOS 1.2）
+# IP 切换器（macOS 2.3）
 
 一个本地小工具：**自动识别当前活动网卡**，把预定义好的网络场景一键应用上去。
 支持自动获取 / 静态设置、多套场景方案、自定义配置名称，字段含 IP、掩码、网关、DNS、搜索域，以及**独立的 PAC 自动代理模块**。
 
-> Windows 版（v2.2，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
+> Windows 版（v2.3，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
 
 ---
 
@@ -175,7 +175,13 @@ mac/IP切换器 --ssh-roundtrip ~/.ssh/config        # 只读校对真实配置�
 
 ## 八、Windows 版
 
-Windows 版（v2.2，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+Windows 版（v2.3，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+
+## v2.3 变更
+
+- 主机扫描（网络工具箱）：并发 Ping 网段 / 范围 / 指定 IP，带进度条与最终状态；结果按 `✅  IP  时延  MAC` 排版，可导出 CSV。
+- 主机扫描 MAC 修复：`arp -a` 改为 `arp -an`（避免反查 DNS 卡 90 秒）；macOS 26 上 GUI 进程直接执行 `arp -an` 会拿到空表，改为失败时经 `launchctl submit`（launchd 代跑）取 ARP 表兜底。
+- 版本统一：macOS 与 Windows 同号 2.3（升级后 macOS 需重新做一次免密授权）。
 
 ## v1.2（2026-11-23）网络工具箱扩到 10 页
 

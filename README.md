@@ -4,8 +4,8 @@
 
 | 平台 | 版本 | 技术栈 | 配置文件 |
 |---|---|---|---|
-| macOS | 1.2 | Swift / AppKit（单文件 `main.swift`） | `~/Library/Application Support/IP切换器/configs.json` |
-| Windows | v2.2 | C# / WinForms（.NET Framework 4.x，`csc` 编译） | `%APPDATA%\IP切换器\configs.json` |
+| macOS | 2.3 | Swift / AppKit（单文件 `main.swift`） | `~/Library/Application Support/IP切换器/configs.json` |
+| Windows | v2.3 | C# / WinForms（.NET Framework 4.x，`csc` 编译） | `%APPDATA%\IP切换器\configs.json` |
 
 ## 功能
 
@@ -62,8 +62,8 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 ## CI 与发布
 
 - 推送到 `main` 或提 PR：两个工作流分别在 `macos-latest` / `windows-latest` 上构建，上传 **artifact**（不发 Release）。
-- 打 `v*` 标签（如 `v2.2.0`）：构建完成后自动把 macOS zip 与 Windows zip 挂到对应 Release 附件。
-- 版本口径：macOS 保持 **1.2**（免密授权与版本号绑定，换版本需重新授权）；Windows **v2.2**。
+- 打 `v*` 标签（如 `v2.3.0`）：构建完成后自动把 macOS zip 与 Windows zip 挂到对应 Release 附件。
+- 版本口径：双端统一为 **2.3**（macOS 与 Windows 同号）；macOS 的免密授权与版本号绑定，换版本后需重新授权一次。
 
 ## 平台差异与限制
 

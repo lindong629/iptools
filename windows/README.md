@@ -1,6 +1,6 @@
-# IP 切换器 · Windows 版（v2.2）
+# IP 切换器 · Windows 版（v2.3）
 
-原生 C# / WinForms 程序，.NET Framework 4.x，`csc` 单文件编译，无需安装。与 macOS 版功能对齐：物理网卡列表、场景配置（DHCP / 静态）、独立 PAC 代理模块、屏幕常亮、网络工具箱（10 个页签）。
+原生 C# / WinForms 程序，.NET Framework 4.x，`csc` 单文件编译，无需安装。与 macOS 版功能对齐：物理网卡列表、场景配置（DHCP / 静态）、独立 PAC 代理模块、屏幕常亮、网络工具箱（11 个页签）。
 
 > 与 macOS 版的差异：Windows 版**不含** SSH 配置管理器、终端登录、密码保存、`config.d` 导入等功能；每次应用网络配置都会弹一次 UAC 授权。
 
@@ -10,7 +10,7 @@
 - **场景配置**：自动获取 IP（DHCP）或手动设置静态 IP，字段含 IP、掩码、网关、DNS、搜索域；新建 / 复制 / 编辑 / 改名 / 删除，持久化保存。
 - **PAC 独立模块**：主页启用勾选 + PAC 下拉 + 「应用 PAC」+「管理 PAC…」；场景编辑里下拉选择并勾选「应用时启用」，未勾选则不改动系统 PAC。
 - **屏幕常亮**：`SetThreadExecutionState` 一键阻止显示器空闲休眠，退出自动释放。
-- **网络工具箱（10 页签）**：TCP 探测、UDP 探测、子网换算、路由汇总、TCP / UDP 会话、ICMP、端口扫描、WHOIS、DNS、Traceroute。
+- **网络工具箱（11 页签）**：TCP 探测、UDP 探测、子网换算、路由汇总、TCP / UDP 会话、ICMP、端口扫描、主机扫描、WHOIS、DNS、Traceroute。
   - 输入框支持粘贴批量数据，自动去掉换行 / 制表符 / 首尾空白；回车即开始探测。
   - Traceroute 逐跳流式输出，到达目标后停止后续探测；归属地简写为「广东深圳电信 AS17816」格式（不含国家、经纬度、双值时延）。
 
@@ -64,7 +64,7 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 | `MainForm.cs` | 主窗口：网卡列表、场景编辑、PAC 模块、屏幕常亮、工具箱入口 |
 | `Core.cs` | 配置读写、`netsh` 下发、注册表 PAC、适配器枚举 |
 | `Program.cs` | 入口、命令行自检参数、提权子流程 |
-| `Tools.cs` | 工具箱 10 个页签（探测 / 换算 / 汇总 / 会话 / ICMP / 扫描 / WHOIS / DNS / Trace） |
+| `Tools.cs` | 工具箱 11 个页签（探测 / 换算 / 汇总 / 会话 / ICMP / 端口扫描 / 主机扫描 / WHOIS / DNS / Trace） |
 | `NetCalc.cs` | 子网换算、路由汇总计算 |
 | `Socks.cs` | TCP / UDP 会话枚举与归属地补列 |
 | `app.ico` | 程序图标（csc `/win32icon` 内嵌） |
