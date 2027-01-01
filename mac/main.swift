@@ -2961,17 +2961,28 @@ enum HostScan {
     }
 
     /// 并发 ping 扫描，返回存活 IP（乱序，调用方自行排序）
-    static func scanAlive(_ ips: [String], timeoutMs: Int32) -> [String] {
+    /// onProgress 在后台线程按进度回调（done 为已完成数量）
+    static func scanAlive(_ ips: [String], timeoutMs: Int32,
+                          onProgress: ((_ done: Int, _ total: Int) -> Void)? = nil) -> [String] {
         var alive: [String] = []
         let lock = NSLock()
+        let total = ips.count
+        var done = 0
+        let step = max(1, total / 100)   // 最多约 100 次进度刷新
         var idx = 0
         let batch = 40
-        while idx < ips.count {
-            let end = min(idx + batch, ips.count)
+        while idx < total {
+            let end = min(idx + batch, total)
             let slice = Array(ips[idx..<end])
             DispatchQueue.concurrentPerform(iterations: slice.count) { i in
-                if pingAlive(slice[i], timeoutMs: timeoutMs) {
-                    lock.lock(); alive.append(slice[i]); lock.unlock()
+                let ok = pingAlive(slice[i], timeoutMs: timeoutMs)
+                lock.lock()
+                done += 1
+                if ok { alive.append(slice[i]) }
+                let d = done
+                lock.unlock()
+                if let cb = onProgress, d % step == 0 || d == total {
+                    DispatchQueue.main.async { cb(d, total) }
                 }
             }
             idx = end
@@ -3138,6 +3149,8 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     var hostTimeout: NSTextField!
     var hostOut: NSTextView!
     var hostBtn: NSButton!
+    var hostBar: NSProgressIndicator!
+    var hostStatus: NSTextField!
     var hostBusy = false
 
     // 回车即执行：输入框 → 动作
@@ -4057,10 +4070,23 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         hostBtn.bezelStyle = .rounded
         v.addSubview(hostBtn)
 
-        let (s, t) = outBox(16, 16, 828, H - 68)
+        // 进度条 + 状态文字
+        hostBar = NSProgressIndicator(frame: NSRect(x: 16, y: H - 86, width: 400, height: 16))
+        hostBar.style = .bar
+        hostBar.isIndeterminate = false
+        hostBar.minValue = 0
+        hostBar.maxValue = 1
+        hostBar.doubleValue = 0
+        hostBar.isHidden = true
+        v.addSubview(hostBar)
+        hostStatus = lbl("就绪", 424, H - 87, 420)
+        hostStatus.lineBreakMode = .byTruncatingTail
+        v.addSubview(hostStatus)
+
+        let (s, t) = outBox(16, 16, 828, H - 108)
         hostOut = t
         hostOut.string = """
-        主机存活扫描：并发 Ping 网段内地址，列出存活主机及 MAC。
+        主机存活扫描：并发 Ping 网段内地址，列出存活主机及 MAC，扫描过程显示进度与最终状态。
 
         目标写法（留空 = 扫描当前网段）：
           192.168.1.0/24                      网段（CIDR）
@@ -4077,33 +4103,53 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         guard !hostBusy else { return }
         let raw = fieldText(hostTarget)
         guard let t = HostScan.expandTarget(raw) else {
+            hostBar.isHidden = true
+            hostStatus.stringValue = "目标无效：请输入网段 / 范围 / IP，或留空扫描当前网段"
             hostOut.string = "无法识别目标。支持：留空=扫描当前网段；192.168.1.0/24；192.168.1.1-192.168.1.254；192.168.1.5,192.168.1.6；192.168.1.5"
             NSSound.beep()
             return
         }
         if t.ips.isEmpty {
+            hostBar.isHidden = true
+            hostStatus.stringValue = "没有可扫描的地址"
             hostOut.string = "没有可扫描的地址（网段过小）。"
             NSSound.beep()
             return
         }
         if t.ips.count > 4096 {
+            hostBar.isHidden = true
+            hostStatus.stringValue = "地址过多（\(t.ips.count) 个，上限 4096）"
             hostOut.string = "地址过多（\(t.ips.count) 个，上限 4096）。请缩小网段或范围后重试。"
             NSSound.beep()
             return
         }
         let tmo = max(200, min(10000, Int(fieldText(hostTimeout)) ?? 800))
+        let total = t.ips.count
+        let started = Date()
         hostBusy = true
         hostBtn.isEnabled = false
-        hostOut.string = "扫描范围：\(t.note)\n正在并发 Ping \(t.ips.count) 个地址…\n"
+        hostBar.isHidden = false
+        hostBar.minValue = 0
+        hostBar.maxValue = Double(total)
+        hostBar.doubleValue = 0
+        hostStatus.stringValue = "扫描中 0 / \(total)（0%）"
+        hostOut.string = "扫描范围：\(t.note)\n共 \(total) 个地址，正在并发 Ping…\n"
         DispatchQueue.global(qos: .userInitiated).async {
-            let alive = HostScan.scanAlive(t.ips, timeoutMs: Int32(tmo))
+            let alive = HostScan.scanAlive(t.ips, timeoutMs: Int32(tmo)) { done, tot in
+                self.hostBar.doubleValue = Double(done)
+                let pct = tot > 0 ? Int(Double(done) * 100.0 / Double(tot)) : 100
+                self.hostStatus.stringValue = "扫描中 \(done) / \(tot)（\(pct)%）"
+            }
             let macs = HostScan.arpTable()
             let sorted = alive.sorted { a, b in
                 let ua = SubnetCalc.parseIP(a) ?? 0
                 let ub = SubnetCalc.parseIP(b) ?? 0
                 return ua < ub
             }
-            var out = "扫描范围：\(t.note)\n存活主机：\(sorted.count) 台\n\n"
+            let elapsed = Date().timeIntervalSince(started)
+            let sec = String(format: "%.1f", elapsed)
+            var out = "扫描范围：\(t.note)\n"
+            out += "共 \(total) 个地址，存活 \(sorted.count) 台，用时 \(sec)s\n\n"
             for ip in sorted {
                 let mac = macs[ip] ?? ""
                 out += ip.padding(toLength: 15, withPad: " ", startingAt: 0) + "  " + mac + "\n"
@@ -4111,7 +4157,10 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             if sorted.isEmpty {
                 out += "（未发现存活主机）\n"
             }
+            out += "\n—— 扫描完成：存活 \(sorted.count) 台 ——\n"
             DispatchQueue.main.async {
+                self.hostBar.doubleValue = Double(total)
+                self.hostStatus.stringValue = "扫描完成：共 \(total) 个地址，存活 \(sorted.count) 台，用时 \(sec)s"
                 self.hostOut.string = out
                 self.hostBusy = false
                 self.hostBtn.isEnabled = true
