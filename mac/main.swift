@@ -2954,17 +2954,25 @@ enum HostScan {
         return nil
     }
 
-    static func pingAlive(_ ip: String, timeoutMs: Int32) -> Bool {
+    /// 单个地址探测：存活返回时延（ms），不通返回 nil
+    static func pingProbe(_ ip: String, timeoutMs: Int32) -> Double? {
         let r = NetTool.run("/sbin/ping", ["-n", "-c", "1", "-W", "\(timeoutMs)", ip],
                             timeout: Double(timeoutMs) / 1000.0 + 3)
-        return r.code == 0
+        guard r.code == 0 else { return nil }
+        if let tr = r.output.range(of: "time=") {
+            var rest = r.output[tr.upperBound...]
+            if rest.hasPrefix("<") { rest = rest.dropFirst() }
+            let num = rest.prefix { $0.isNumber || $0 == "." }
+            if let v = Double(num) { return v }
+        }
+        return 0
     }
 
-    /// 并发 ping 扫描，返回存活 IP（乱序，调用方自行排序）
+    /// 并发 ping 扫描，返回存活主机（IP + 时延，乱序，调用方自行排序）
     /// onProgress 在后台线程按进度回调（done 为已完成数量）
     static func scanAlive(_ ips: [String], timeoutMs: Int32,
-                          onProgress: ((_ done: Int, _ total: Int) -> Void)? = nil) -> [String] {
-        var alive: [String] = []
+                          onProgress: ((_ done: Int, _ total: Int) -> Void)? = nil) -> [(ip: String, ms: Double)] {
+        var alive: [(ip: String, ms: Double)] = []
         let lock = NSLock()
         let total = ips.count
         var done = 0
@@ -2975,10 +2983,10 @@ enum HostScan {
             let end = min(idx + batch, total)
             let slice = Array(ips[idx..<end])
             DispatchQueue.concurrentPerform(iterations: slice.count) { i in
-                let ok = pingAlive(slice[i], timeoutMs: timeoutMs)
+                let ms = pingProbe(slice[i], timeoutMs: timeoutMs)
                 lock.lock()
                 done += 1
-                if ok { alive.append(slice[i]) }
+                if let m = ms { alive.append((slice[i], m)) }
                 let d = done
                 lock.unlock()
                 if let cb = onProgress, d % step == 0 || d == total {
@@ -3151,7 +3159,10 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     var hostBtn: NSButton!
     var hostBar: NSProgressIndicator!
     var hostStatus: NSTextField!
+    var hostExportBtn: NSButton!
     var hostBusy = false
+    var hostHits: [(ip: String, ms: Double, mac: String)] = []
+    var hostScanNote = ""
 
     // 回车即执行：输入框 → 动作
     var enterMap: [ObjectIdentifier: Selector] = [:]
@@ -4071,7 +4082,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         v.addSubview(hostBtn)
 
         // 进度条 + 状态文字
-        hostBar = NSProgressIndicator(frame: NSRect(x: 16, y: H - 86, width: 400, height: 16))
+        hostBar = NSProgressIndicator(frame: NSRect(x: 16, y: H - 86, width: 300, height: 16))
         hostBar.style = .bar
         hostBar.isIndeterminate = false
         hostBar.minValue = 0
@@ -4079,14 +4090,19 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         hostBar.doubleValue = 0
         hostBar.isHidden = true
         v.addSubview(hostBar)
-        hostStatus = lbl("就绪", 424, H - 87, 420)
+        hostStatus = lbl("就绪", 324, H - 87, 336)
         hostStatus.lineBreakMode = .byTruncatingTail
         v.addSubview(hostStatus)
+        hostExportBtn = NSButton(title: "导出 CSV…", target: self, action: #selector(exportHostScan))
+        hostExportBtn.frame = NSRect(x: 668, y: H - 90, width: 172, height: 24)
+        hostExportBtn.bezelStyle = .rounded
+        hostExportBtn.isEnabled = false
+        v.addSubview(hostExportBtn)
 
         let (s, t) = outBox(16, 16, 828, H - 108)
         hostOut = t
         hostOut.string = """
-        主机存活扫描：并发 Ping 网段内地址，列出存活主机及 MAC，扫描过程显示进度与最终状态。
+        主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延与 MAC，可导出 CSV。
 
         目标写法（留空 = 扫描当前网段）：
           192.168.1.0/24                      网段（CIDR）
@@ -4128,6 +4144,9 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         let started = Date()
         hostBusy = true
         hostBtn.isEnabled = false
+        hostExportBtn.isEnabled = false
+        hostHits = []
+        hostScanNote = t.note
         hostBar.isHidden = false
         hostBar.minValue = 0
         hostBar.maxValue = Double(total)
@@ -4142,29 +4161,63 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             }
             let macs = HostScan.arpTable()
             let sorted = alive.sorted { a, b in
-                let ua = SubnetCalc.parseIP(a) ?? 0
-                let ub = SubnetCalc.parseIP(b) ?? 0
+                let ua = SubnetCalc.parseIP(a.ip) ?? 0
+                let ub = SubnetCalc.parseIP(b.ip) ?? 0
                 return ua < ub
             }
             let elapsed = Date().timeIntervalSince(started)
             let sec = String(format: "%.1f", elapsed)
+            var hits: [(ip: String, ms: Double, mac: String)] = []
+            for h in sorted { hits.append((h.ip, h.ms, macs[h.ip] ?? "")) }
+
             var out = "扫描范围：\(t.note)\n"
-            out += "共 \(total) 个地址，存活 \(sorted.count) 台，用时 \(sec)s\n\n"
-            for ip in sorted {
-                let mac = macs[ip] ?? ""
-                out += ip.padding(toLength: 15, withPad: " ", startingAt: 0) + "  " + mac + "\n"
-            }
-            if sorted.isEmpty {
+            out += "共 \(total) 个地址，存活 \(hits.count) 台，用时 \(sec)s\n\n"
+            if hits.isEmpty {
                 out += "（未发现存活主机）\n"
+            } else {
+                out += "  IP 地址            时延       MAC 地址\n"
+                out += "  " + String(repeating: "─", count: 58) + "\n"
+                for h in hits {
+                    let ipCol = h.ip.padding(toLength: 15, withPad: " ", startingAt: 0)
+                    let msCol = String(format: "%6.1f ms", h.ms)
+                    out += "  ✅  " + ipCol + "  " + msCol + "   " + h.mac + "\n"
+                }
             }
-            out += "\n—— 扫描完成：存活 \(sorted.count) 台 ——\n"
+            out += "\n—— 扫描完成：存活 \(hits.count) 台，用时 \(sec)s ——\n"
             DispatchQueue.main.async {
                 self.hostBar.doubleValue = Double(total)
-                self.hostStatus.stringValue = "扫描完成：共 \(total) 个地址，存活 \(sorted.count) 台，用时 \(sec)s"
+                self.hostStatus.stringValue = "扫描完成：共 \(total) 个地址，存活 \(hits.count) 台，用时 \(sec)s"
                 self.hostOut.string = out
+                self.hostHits = hits
+                self.hostExportBtn.isEnabled = !hits.isEmpty
                 self.hostBusy = false
                 self.hostBtn.isEnabled = true
             }
+        }
+    }
+
+    @objc func exportHostScan() {
+        guard !hostHits.isEmpty else {
+            hostStatus.stringValue = "还没有可导出的扫描结果"
+            NSSound.beep()
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "导出主机扫描结果"
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue = "主机扫描_\(df.string(from: Date())).csv"
+        panel.allowedFileTypes = ["csv"]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var csv = "\u{FEFF}IP,时延(ms),MAC,状态\n"
+        for h in hostHits {
+            csv += "\(h.ip),\(String(format: "%.1f", h.ms)),\(h.mac),存活\n"
+        }
+        do {
+            try csv.write(to: url, atomically: true, encoding: .utf8)
+            hostStatus.stringValue = "已导出：\(url.lastPathComponent)（\(hostHits.count) 行）"
+        } catch {
+            hostStatus.stringValue = "导出失败：\(error.localizedDescription)"
         }
     }
 

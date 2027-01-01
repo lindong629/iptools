@@ -498,7 +498,7 @@ namespace IpSwitcher
             {
                 // 直接打开网络工具箱（/tools trace 打开 Traceroute 页并预填目标），便于自检
                 string host = args.Length >= 3 ? args[2] : "";
-                int tab = args.Length >= 2 && args[1] == "trace" ? 9 : 0;
+                int tab = args.Length >= 2 && args[1] == "trace" ? 10 : 0;
                 Application.Run(new ToolsForm(tab, host, args.Length >= 4 && args[3] == "run"));
                 return;
             }

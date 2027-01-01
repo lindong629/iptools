@@ -658,6 +658,253 @@ namespace IpSwitcher
         }
     }
 
+    // ===== 主机存活扫描 =====
+    public class HostHit
+    {
+        public string Ip = "";
+        public long Ms = 0;
+    }
+
+    public static class HostScan
+    {
+        public const int MaxAddresses = 4096;
+
+        public static int MaskBits(uint m)
+        {
+            int b = 0;
+            for (int i = 31; i >= 0; i--)
+            {
+                if ((m & (1u << i)) != 0) b++; else break;
+            }
+            return b;
+        }
+
+        // 当前网段：优先有 IPv4 网关的接口，其次第一个非 loopback / 169.254 的接口
+        public static bool CurrentSubnet(out uint net, out int bits, out string dev)
+        {
+            net = 0; bits = 0; dev = "";
+            try
+            {
+                bool hasGw = false, hasAny = false;
+                uint gwNet = 0, anyNet = 0;
+                int gwBits = 0, anyBits = 0;
+                string gwDev = "", anyDev = "";
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    bool gw = false;
+                    try
+                    {
+                        foreach (GatewayIPAddressInformation g in props.GatewayAddresses)
+                        {
+                            if (g.Address != null && g.Address.AddressFamily == AddressFamily.InterNetwork) { gw = true; break; }
+                        }
+                    }
+                    catch { gw = false; }
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        uint? v = IpUtil.Parse(ua.Address.ToString());
+                        if (v == null) continue;
+                        uint ip = v.Value;
+                        if ((ip >> 24) == 127) continue;
+                        if ((ip & 0xFFFF0000u) == 0xA9FE0000u) continue;
+                        int b = 24;
+                        try
+                        {
+                            if (ua.IPv4Mask != null)
+                            {
+                                uint? mv = IpUtil.Parse(ua.IPv4Mask.ToString());
+                                if (mv != null) b = MaskBits(mv.Value);
+                            }
+                        }
+                        catch { b = 24; }
+                        uint n = ip & IpUtil.MaskFromBits(b);
+                        if (!hasAny) { anyNet = n; anyBits = b; anyDev = ni.Name; hasAny = true; }
+                        if (gw && !hasGw) { gwNet = n; gwBits = b; gwDev = ni.Name; hasGw = true; }
+                    }
+                }
+                if (hasGw) { net = gwNet; bits = gwBits; dev = gwDev; return true; }
+                if (hasAny) { net = anyNet; bits = anyBits; dev = anyDev; return true; }
+            }
+            catch { }
+            return false;
+        }
+
+        static List<string> Range(long a, long b)
+        {
+            List<string> r = new List<string>();
+            for (long v = a; v <= b; v++)
+            {
+                r.Add(IpUtil.ToText((uint)v));
+                if (r.Count >= MaxAddresses) break;
+            }
+            return r;
+        }
+
+        // 解析目标：空=当前网段，a.b.c.d/n=网段，a-b=范围，逗号=多 IP，其余=单 IP
+        public static bool TryExpand(string raw, out List<string> ips, out string note, out string err)
+        {
+            ips = new List<string>(); note = ""; err = "";
+            string s = raw == null ? "" : raw.Trim();
+            if (s.Length == 0)
+            {
+                uint net; int bits; string dev;
+                if (!CurrentSubnet(out net, out bits, out dev))
+                {
+                    err = "没有找到可用的 IPv4 网卡，请直接输入网段或 IP";
+                    return false;
+                }
+                uint mask = IpUtil.MaskFromBits(bits);
+                uint bcast = net | ~mask;
+                long start = (long)net + 1;
+                long end = bcast > 0 ? (long)bcast - 1 : (long)bcast;
+                long cnt = end - start + 1;
+                if (cnt <= 0) { err = "当前网段过小（/" + bits + "），没有可扫描地址"; return false; }
+                if (cnt > MaxAddresses) { err = "当前网段有 " + cnt + " 个地址，超过上限 " + MaxAddresses + "，请手动指定较小的范围"; return false; }
+                ips = Range(start, end);
+                note = "当前网段 " + IpUtil.ToText(net) + "/" + bits + "（" + dev + "）";
+                return true;
+            }
+            if (s.Contains("/"))
+            {
+                string[] parts = s.Split('/');
+                uint? v = IpUtil.Parse(parts[0]);
+                int? b = IpUtil.MaskBits(parts.Length > 1 ? parts[1] : "");
+                if (v == null || b == null) { err = "网段写法不正确，示例：192.168.1.0/24"; return false; }
+                uint mask = IpUtil.MaskFromBits(b.Value);
+                uint net = v.Value & mask;
+                uint bcast = net | ~mask;
+                long start = (long)net + 1;
+                long end = bcast > 0 ? (long)bcast - 1 : (long)bcast;
+                long cnt = end - start + 1;
+                if (cnt <= 0) { err = "网段过小（/" + b.Value + "），没有可扫描地址"; return false; }
+                if (cnt > MaxAddresses) { err = "网段过大（" + cnt + " 个地址，上限 " + MaxAddresses + "），请缩小范围"; return false; }
+                ips = Range(start, end);
+                note = "网段 " + IpUtil.ToText(net) + "/" + b.Value;
+                return true;
+            }
+            if (s.Contains("-"))
+            {
+                string[] parts = s.Split('-');
+                uint? a = parts.Length == 2 ? IpUtil.Parse(parts[0]) : null;
+                uint? z = parts.Length == 2 ? IpUtil.Parse(parts[1]) : null;
+                if (a == null || z == null) { err = "范围写法不正确，示例：192.168.1.1-192.168.1.254"; return false; }
+                if (a.Value > z.Value) { err = "范围起始地址大于结束地址"; return false; }
+                long cnt = (long)z.Value - (long)a.Value + 1;
+                if (cnt > MaxAddresses) { err = "范围过大（" + cnt + " 个地址，上限 " + MaxAddresses + "），请缩小范围"; return false; }
+                ips = Range(a.Value, z.Value);
+                note = "范围 " + IpUtil.ToText(a.Value) + " - " + IpUtil.ToText(z.Value);
+                return true;
+            }
+            if (s.Contains(","))
+            {
+                foreach (string p0 in s.Split(','))
+                {
+                    uint? v = IpUtil.Parse(p0);
+                    if (v == null) continue;
+                    ips.Add(IpUtil.ToText(v.Value));
+                }
+                if (ips.Count == 0) { err = "没有有效的 IP（示例：192.168.1.5,192.168.1.6）"; return false; }
+                note = "指定 " + ips.Count + " 个 IP";
+                return true;
+            }
+            uint? one = IpUtil.Parse(s);
+            if (one == null) { err = "无法识别目标。支持：留空=当前网段；192.168.1.0/24；192.168.1.1-192.168.1.254；192.168.1.5,192.168.1.6；192.168.1.5"; return false; }
+            ips.Add(IpUtil.ToText(one.Value));
+            note = "指定 IP";
+            return true;
+        }
+
+        // 并发 Ping；progress(done, total) 按进度回调（后台线程）；返回存活主机与平均时延
+        public static List<HostHit> ScanAlive(List<string> ips, int timeoutMs, Action<int, int> progress)
+        {
+            List<HostHit> alive = new List<HostHit>();
+            object lk = new object();
+            int total = ips.Count;
+            int next = 0;
+            int done = 0;
+            int step = Math.Max(1, total / 100);
+            int threads = Math.Min(64, Math.Max(1, total));
+            List<Thread> workers = new List<Thread>();
+            for (int w = 0; w < threads; w++)
+            {
+                Thread th = new Thread(delegate()
+                {
+                    using (Ping p = new Ping())
+                    {
+                        while (true)
+                        {
+                            int i;
+                            lock (lk) { if (next >= total) return; i = next; next++; }
+                            HostHit hit = null;
+                            try
+                            {
+                                PingReply r = p.Send(ips[i], timeoutMs);
+                                if (r != null && r.Status == IPStatus.Success)
+                                {
+                                    hit = new HostHit();
+                                    hit.Ip = ips[i];
+                                    hit.Ms = r.RoundtripTime;
+                                }
+                            }
+                            catch { hit = null; }
+                            int d;
+                            lock (lk)
+                            {
+                                if (hit != null) alive.Add(hit);
+                                done++;
+                                d = done;
+                            }
+                            if (progress != null && (d % step == 0 || d == total)) progress(d, total);
+                        }
+                    }
+                });
+                th.IsBackground = true;
+                workers.Add(th);
+                th.Start();
+            }
+            foreach (Thread th in workers) th.Join();
+            return alive;
+        }
+
+        // 读 arp -a：IP → MAC
+        public static Dictionary<string, string> ArpTable()
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>();
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("arp", "-a");
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.CreateNoWindow = true;
+                using (Process pr = Process.Start(psi))
+                {
+                    string outText = pr.StandardOutput.ReadToEnd();
+                    pr.WaitForExit(3000);
+                    foreach (string raw in outText.Split('\n'))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length == 0) continue;
+                        string[] f = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        if (f.Length < 3) continue;
+                        uint? v = IpUtil.Parse(f[0]);
+                        if (v == null) continue;
+                        string mac = f[1].ToLowerInvariant();
+                        if (mac.IndexOf('-') < 0 && mac.IndexOf(':') < 0) continue;
+                        if (mac.StartsWith("ff-") || mac.StartsWith("ff:") || mac.StartsWith("01-00-5e") || mac.StartsWith("01:00:5e")) continue;
+                        map[IpUtil.ToText(v.Value)] = mac;
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+    }
+
     public class ToolsForm : Form
     {
         string traceHostInit = "";
@@ -692,6 +939,7 @@ namespace IpSwitcher
             tabs.TabPages.Add(BuildSessions());
             tabs.TabPages.Add(BuildIcmp());
             tabs.TabPages.Add(BuildScan());
+            tabs.TabPages.Add(BuildHostScan());
             tabs.TabPages.Add(BuildWhois());
             tabs.TabPages.Add(BuildDns());
             tabs.TabPages.Add(BuildTrace());
@@ -1151,6 +1399,181 @@ namespace IpSwitcher
                     fin.AppendLine();
                     fin.Append(sb.ToString());
                     SetText(outBox, fin.ToString());
+                });
+            };
+            return p;
+        }
+
+        TabPage BuildHostScan()
+        {
+            TabPage p = Page("主机扫描");
+            p.Controls.Add(Ui.Lbl("目标", 12, 16, 40, 22));
+            TextBox target = Ui.Txt("", 52, 13, 520);
+            p.Controls.Add(target);
+            p.Controls.Add(Ui.Lbl("超时(ms)", 580, 16, 70, 22));
+            TextBox tmo = Ui.Txt("800", 652, 13, 60);
+            p.Controls.Add(tmo);
+            Button run = Ui.Btn("开始扫描", 730, 11, 110, 28);
+            p.Controls.Add(run);
+            EnterRun(target, run);
+            EnterRun(tmo, run);
+
+            ProgressBar bar = new ProgressBar();
+            bar.Location = new Point(12, 47);
+            bar.Size = new Size(400, 18);
+            bar.Minimum = 0;
+            bar.Maximum = 100;
+            bar.Value = 0;
+            bar.Visible = false;
+            p.Controls.Add(bar);
+            Label status = Ui.Lbl("就绪", 424, 46, 420, 22);
+            status.AutoEllipsis = true;
+            p.Controls.Add(status);
+
+            TextBox outBox = Output(12, 74, 838, 474);
+            p.Controls.Add(outBox);
+            outBox.Text = "主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延与 MAC，可导出 CSV。\r\n\r\n" +
+                          "目标写法（留空 = 扫描当前网段）：\r\n" +
+                          "  192.168.1.0/24                      网段（CIDR）\r\n" +
+                          "  192.168.1.1-192.168.1.254            地址范围\r\n" +
+                          "  192.168.1.5,192.168.1.6              多个指定 IP\r\n" +
+                          "  192.168.1.5                          单个 IP\r\n" +
+                          "单次最多扫描 4096 个地址；云主机 / 防火墙常禁 Ping，属正常现象。";
+            Button cp = Ui.Btn("复制结果", 764, 554, 86, 26);
+            p.Controls.Add(cp);
+            cp.Click += delegate { Clipboard.SetText(outBox.Text); };
+
+            List<HostHit> lastHits = new List<HostHit>();
+            Dictionary<string, string> lastMacs = new Dictionary<string, string>();
+            Button exp = Ui.Btn("导出 CSV", 672, 554, 86, 26);
+            p.Controls.Add(exp);
+            exp.Click += delegate
+            {
+                if (lastHits.Count == 0)
+                {
+                    status.Text = "还没有可导出的扫描结果";
+                    return;
+                }
+                using (SaveFileDialog dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "导出主机扫描结果";
+                    dlg.Filter = "CSV 文件 (*.csv)|*.csv";
+                    dlg.FileName = "主机扫描_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv";
+                    if (dlg.ShowDialog() != DialogResult.OK) return;
+                    StringBuilder csv = new StringBuilder();
+                    csv.AppendLine("IP,时延(ms),MAC,状态");
+                    foreach (HostHit h in lastHits)
+                    {
+                        string mac = lastMacs.ContainsKey(h.Ip) ? lastMacs[h.Ip] : "";
+                        csv.AppendLine(h.Ip + "," + h.Ms + "," + mac + ",存活");
+                    }
+                    try
+                    {
+                        File.WriteAllText(dlg.FileName, csv.ToString(), new UTF8Encoding(true));
+                        status.Text = "已导出：" + Path.GetFileName(dlg.FileName) + "（" + lastHits.Count + " 行）";
+                    }
+                    catch (Exception ex) { status.Text = "导出失败：" + ex.Message; }
+                }
+            };
+
+            run.Click += delegate
+            {
+                List<string> ips; string note, err;
+                if (!HostScan.TryExpand(Clean(target.Text), out ips, out note, out err))
+                {
+                    bar.Visible = false;
+                    status.Text = err;
+                    outBox.Text = err;
+                    return;
+                }
+                int t;
+                if (!int.TryParse(Clean(tmo.Text), out t)) t = 800;
+                if (t < 200) t = 200;
+                if (t > 10000) t = 10000;
+                int total = ips.Count;
+                DateTime started = DateTime.Now;
+                lastHits = new List<HostHit>();
+                lastMacs = new Dictionary<string, string>();
+                run.Enabled = false;
+                bar.Visible = true;
+                bar.Minimum = 0;
+                bar.Maximum = total;
+                bar.Value = 0;
+                status.Text = "扫描中 0 / " + total + "（0%）";
+                outBox.Text = "扫描范围：" + note + "\r\n共 " + total + " 个地址，正在并发 Ping…";
+                List<string> work = ips;
+                int tt = t;
+                string rangeNote = note;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    List<HostHit> alive = HostScan.ScanAlive(work, tt, delegate(int done, int tot)
+                    {
+                        int pct = tot > 0 ? (int)((long)done * 100 / tot) : 100;
+                        string txt = "扫描中 " + done + " / " + tot + "（" + pct + "%）";
+                        try
+                        {
+                            MethodInvoker apply = delegate
+                            {
+                                try
+                                {
+                                    if (done >= bar.Minimum && done <= bar.Maximum) bar.Value = done;
+                                    status.Text = txt;
+                                }
+                                catch { }
+                            };
+                            if (bar.InvokeRequired) bar.BeginInvoke(apply); else apply();
+                        }
+                        catch { }
+                    });
+                    Dictionary<string, string> macs = HostScan.ArpTable();
+                    alive.Sort(delegate(HostHit a, HostHit b2)
+                    {
+                        uint? ua = IpUtil.Parse(a.Ip);
+                        uint? ub = IpUtil.Parse(b2.Ip);
+                        return (ua ?? 0).CompareTo(ub ?? 0);
+                    });
+                    double sec = (DateTime.Now - started).TotalSeconds;
+                    string secText = sec.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine("扫描范围：" + rangeNote);
+                    sb.AppendLine("共 " + total + " 个地址，存活 " + alive.Count + " 台，用时 " + secText + "s");
+                    sb.AppendLine();
+                    if (alive.Count == 0)
+                    {
+                        sb.AppendLine("（未发现存活主机）");
+                    }
+                    else
+                    {
+                        sb.AppendLine("  IP 地址            时延       MAC 地址");
+                        sb.AppendLine("  " + new string('─', 58));
+                        foreach (HostHit h in alive)
+                        {
+                            string mac = macs.ContainsKey(h.Ip) ? macs[h.Ip] : "";
+                            string ipCol = Ui.PadRight(h.Ip, 16);
+                            string msCol = (h.Ms + " ms").PadLeft(8);
+                            sb.AppendLine("  ✅  " + ipCol + "  " + msCol + "   " + mac);
+                        }
+                    }
+                    sb.AppendLine();
+                    sb.AppendLine("—— 扫描完成：存活 " + alive.Count + " 台，用时 " + secText + "s ——");
+                    string report = sb.ToString();
+                    int aliveCount = alive.Count;
+                    List<HostHit> hitsFinal = alive;
+                    Dictionary<string, string> macsFinal = macs;
+                    try
+                    {
+                        MethodInvoker apply = delegate
+                        {
+                            try { bar.Value = total; } catch { }
+                            status.Text = "扫描完成：共 " + total + " 个地址，存活 " + aliveCount + " 台，用时 " + secText + "s";
+                            run.Enabled = true;
+                            lastHits = hitsFinal;
+                            lastMacs = macsFinal;
+                            SetText(outBox, report);
+                        };
+                        if (bar.InvokeRequired) bar.BeginInvoke(apply); else apply();
+                    }
+                    catch { }
                 });
             };
             return p;
