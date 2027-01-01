@@ -1362,7 +1362,10 @@ enum NetTool {
             let ip = c.ip.isEmpty ? "192.168.1.100" : c.ip
             let mask = c.mask.isEmpty ? "255.255.255.0" : c.mask
             if c.gateway.isEmpty {
-                add("networksetup -setmanualwithdhcprouter \(s) \(shellQuote(ip)) \(shellQuote(mask))")
+                // 无网关：用 0.0.0.0 作路由器，正确写入 IP+掩码并生成子网链路路由。
+                // 不能用 -setmanualwithdhcprouter（它只填 IP、掩码靠 DHCP 下发），
+                // 无 DHCP 时掩码不生效、IP 被当成 /32，导致局域网不通。
+                add("networksetup -setmanual \(s) \(shellQuote(ip)) \(shellQuote(mask)) 0.0.0.0")
             } else {
                 add("networksetup -setmanual \(s) \(shellQuote(ip)) \(shellQuote(mask)) \(shellQuote(c.gateway))")
             }
@@ -2839,6 +2842,161 @@ enum SubnetCalc {
     }
 }
 
+// ==================== 主机存活扫描 ====================
+
+enum HostScan {
+
+    /// 单接口的 IPv4 信息（只取有掩码的 inet，排除 loopback / link-local）
+    static func ifaceInfo() -> [(dev: String, ip: UInt32, bits: Int)] {
+        let out = NetTool.run("/sbin/ifconfig", []).output
+        var result: [(dev: String, ip: UInt32, bits: Int)] = []
+        var cur: String? = nil
+        for raw in out.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if let first = line.first, first != " " && first != "\t" {
+                if let colon = line.firstIndex(of: ":") {
+                    cur = String(line[..<colon])
+                }
+                continue
+            }
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("inet "), !t.hasPrefix("inet6 ") {
+                let comps = t.split(separator: " ")
+                guard comps.count >= 4, let ip = SubnetCalc.parseIP(String(comps[1])) else { continue }
+                var hex: String? = nil
+                for (i, c) in comps.enumerated() where c == "netmask" && i + 1 < comps.count {
+                    hex = String(comps[i + 1])
+                }
+                guard let h = hex else { continue }
+                let hx = h.replacingOccurrences(of: "0x", with: "")
+                guard let v = UInt32(hx, radix: 16), let bits = SubnetCalc.bitsFromMask(v) else { continue }
+                if let dev = cur {
+                    result.append((dev, ip, bits))
+                }
+            }
+        }
+        return result
+    }
+
+    /// 当前网段：优先默认路由接口，否则取第一个非 loopback / link-local 的接口
+    static func currentSubnet() -> (net: UInt32, bits: Int, dev: String)? {
+        let all = ifaceInfo()
+        if let d = NetTool.defaultDevice() {
+            for a in all where a.dev == d {
+                return (a.ip & SubnetCalc.maskFromBits(a.bits), a.bits, a.dev)
+            }
+        }
+        for a in all {
+            let first = a.ip >> 24
+            if first == 127 { continue }
+            if (a.ip & 0xFFFF0000) == 0xA9FE0000 { continue } // 169.254.*
+            return (a.ip & SubnetCalc.maskFromBits(a.bits), a.bits, a.dev)
+        }
+        return nil
+    }
+
+    static func rangeToIps(_ a: UInt32, _ b: UInt32, limit: Int = 4096) -> [String] {
+        var r: [String] = []
+        var v = a
+        while v <= b {
+            r.append(SubnetCalc.ipStr(v))
+            if v == 0xFFFFFFFF { break }
+            if r.count >= limit { break }
+            v += 1
+        }
+        return r
+    }
+
+    /// 解析目标：空=当前网段，a.b.c.d/n=网段，a-b=范围，逗号=多 IP，其余=单 IP
+    static func expandTarget(_ raw: String) -> (ips: [String], note: String)? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty {
+            guard let cur = currentSubnet() else { return nil }
+            let mask = SubnetCalc.maskFromBits(cur.bits)
+            let bcast = cur.net | (~mask & 0xFFFFFFFF)
+            let start = cur.net + 1
+            let end = bcast > 0 ? bcast - 1 : bcast
+            let note = "当前网段 \(SubnetCalc.ipStr(cur.net))/\(cur.bits)（\(cur.dev)）"
+            return (rangeToIps(start, end), note)
+        }
+        if s.contains("/") {
+            let parts = s.split(separator: "/")
+            guard parts.count == 2,
+                  let ip = SubnetCalc.parseIP(String(parts[0])),
+                  let bits = SubnetCalc.parseMask(String(parts[1])) else { return nil }
+            let mask = SubnetCalc.maskFromBits(bits)
+            let net = ip & mask
+            let bcast = net | (~mask & 0xFFFFFFFF)
+            let start = net + 1
+            let end = bcast > 0 ? bcast - 1 : bcast
+            return (rangeToIps(start, end), "网段 \(SubnetCalc.ipStr(net))/\(bits)")
+        }
+        if s.contains("-") {
+            let parts = s.split(separator: "-")
+            guard parts.count == 2,
+                  let a = SubnetCalc.parseIP(String(parts[0])),
+                  let b = SubnetCalc.parseIP(String(parts[1])), a <= b else { return nil }
+            return (rangeToIps(a, b), "范围 \(SubnetCalc.ipStr(a)) - \(SubnetCalc.ipStr(b))")
+        }
+        if s.contains(",") {
+            let parts = s.split(separator: ",")
+            var ips: [String] = []
+            for p in parts {
+                if let v = SubnetCalc.parseIP(String(p).trimmingCharacters(in: .whitespaces)) {
+                    ips.append(SubnetCalc.ipStr(v))
+                }
+            }
+            return ips.isEmpty ? nil : (ips, "\(ips.count) 个指定 IP")
+        }
+        if let v = SubnetCalc.parseIP(s) {
+            return ([SubnetCalc.ipStr(v)], "指定 IP")
+        }
+        return nil
+    }
+
+    static func pingAlive(_ ip: String, timeoutMs: Int32) -> Bool {
+        let r = NetTool.run("/sbin/ping", ["-n", "-c", "1", "-W", "\(timeoutMs)", ip],
+                            timeout: Double(timeoutMs) / 1000.0 + 3)
+        return r.code == 0
+    }
+
+    /// 并发 ping 扫描，返回存活 IP（乱序，调用方自行排序）
+    static func scanAlive(_ ips: [String], timeoutMs: Int32) -> [String] {
+        var alive: [String] = []
+        let lock = NSLock()
+        var idx = 0
+        let batch = 40
+        while idx < ips.count {
+            let end = min(idx + batch, ips.count)
+            let slice = Array(ips[idx..<end])
+            DispatchQueue.concurrentPerform(iterations: slice.count) { i in
+                if pingAlive(slice[i], timeoutMs: timeoutMs) {
+                    lock.lock(); alive.append(slice[i]); lock.unlock()
+                }
+            }
+            idx = end
+        }
+        return alive
+    }
+
+    /// 读 ARP 表：IP → MAC
+    static func arpTable() -> [String: String] {
+        let out = NetTool.run("/usr/sbin/arp", ["-a"]).output
+        var map: [String: String] = [:]
+        for raw in out.split(separator: "\n") {
+            let line = String(raw)
+            guard let open = line.firstIndex(of: "("),
+                  let close = line.firstIndex(of: ")"), close > open,
+                  let at = line.range(of: " at ") else { continue }
+            let ip = String(line[line.index(after: open)..<close])
+            let rest = line[at.upperBound...]
+            let mac = rest.split(separator: " ").first.map(String.init) ?? ""
+            if mac.contains(":") { map[ip] = mac }
+        }
+        return map
+    }
+}
+
 // 工具箱里的输入框：单击即全选，粘贴/输入直接覆盖示例值
 struct TraceHopInfo {
     let n: Int
@@ -2976,6 +3134,12 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     var traceFinished = false
     var traceStopHop: Int? = nil
 
+    var hostTarget: NSTextField!
+    var hostTimeout: NSTextField!
+    var hostOut: NSTextView!
+    var hostBtn: NSButton!
+    var hostBusy = false
+
     // 回车即执行：输入框 → 动作
     var enterMap: [ObjectIdentifier: Selector] = [:]
     var enterFields: [NSTextField] = []
@@ -3002,6 +3166,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         addTab("TCP / UDP 会话", buildSessionPage())
         addTab("ICMP", buildICMPPage())
         addTab("端口扫描", buildScanPage())
+        addTab("主机扫描", buildHostScanPage())
         addTab("WHOIS", buildWhoisPage())
         addTab("DNS", buildDNSPage())
         addTab("Traceroute", buildTracePage())
@@ -3054,6 +3219,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             (icmpTimeout, #selector(runICMP)),
             (scanHost, #selector(runScan)), (scanPorts, #selector(runScan)),
             (scanTimeout, #selector(runScan)),
+            (hostTarget, #selector(runHostScan)), (hostTimeout, #selector(runHostScan)),
             (whoisTarget, #selector(runWhois)),
             (dnsName, #selector(runDNS)), (dnsServer, #selector(runDNS)),
             (traceHost, #selector(runTrace)), (traceMax, #selector(runTrace)),
@@ -3870,6 +4036,85 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
                 self.scanOut.string = report
                 self.scanBusy = false
                 self.scanBtn.isEnabled = true
+            }
+        }
+    }
+
+    // ---------- 主机扫描 ----------
+
+    func buildHostScanPage() -> NSView {
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 860, height: 550))
+        let H = v.frame.height
+        v.addSubview(lbl("目标", 16, H - 34, 40))
+        hostTarget = txt("", 58, H - 38, 500)
+        hostTarget.placeholderString = "留空=当前网段；192.168.1.0/24；192.168.1.1-192.168.1.254；192.168.1.5"
+        v.addSubview(hostTarget)
+        v.addSubview(lbl("超时ms", 566, H - 34, 56))
+        hostTimeout = txt("800", 624, H - 38, 42)
+        v.addSubview(hostTimeout)
+        hostBtn = NSButton(title: "开始扫描", target: self, action: #selector(runHostScan))
+        hostBtn.frame = NSRect(x: 668, y: H - 40, width: 172, height: 28)
+        hostBtn.bezelStyle = .rounded
+        v.addSubview(hostBtn)
+
+        let (s, t) = outBox(16, 16, 828, H - 68)
+        hostOut = t
+        hostOut.string = """
+        主机存活扫描：并发 Ping 网段内地址，列出存活主机及 MAC。
+
+        目标写法（留空 = 扫描当前网段）：
+          192.168.1.0/24                      网段（CIDR）
+          192.168.1.1-192.168.1.254            地址范围
+          192.168.1.5,192.168.1.6              多个指定 IP
+          192.168.1.5                          单个 IP
+        单次最多扫描 4096 个地址；云主机 / 防火墙常禁 Ping，属正常现象。
+        """
+        v.addSubview(s)
+        return v
+    }
+
+    @objc func runHostScan() {
+        guard !hostBusy else { return }
+        let raw = fieldText(hostTarget)
+        guard let t = HostScan.expandTarget(raw) else {
+            hostOut.string = "无法识别目标。支持：留空=扫描当前网段；192.168.1.0/24；192.168.1.1-192.168.1.254；192.168.1.5,192.168.1.6；192.168.1.5"
+            NSSound.beep()
+            return
+        }
+        if t.ips.isEmpty {
+            hostOut.string = "没有可扫描的地址（网段过小）。"
+            NSSound.beep()
+            return
+        }
+        if t.ips.count > 4096 {
+            hostOut.string = "地址过多（\(t.ips.count) 个，上限 4096）。请缩小网段或范围后重试。"
+            NSSound.beep()
+            return
+        }
+        let tmo = max(200, min(10000, Int(fieldText(hostTimeout)) ?? 800))
+        hostBusy = true
+        hostBtn.isEnabled = false
+        hostOut.string = "扫描范围：\(t.note)\n正在并发 Ping \(t.ips.count) 个地址…\n"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let alive = HostScan.scanAlive(t.ips, timeoutMs: Int32(tmo))
+            let macs = HostScan.arpTable()
+            let sorted = alive.sorted { a, b in
+                let ua = SubnetCalc.parseIP(a) ?? 0
+                let ub = SubnetCalc.parseIP(b) ?? 0
+                return ua < ub
+            }
+            var out = "扫描范围：\(t.note)\n存活主机：\(sorted.count) 台\n\n"
+            for ip in sorted {
+                let mac = macs[ip] ?? ""
+                out += ip.padding(toLength: 15, withPad: " ", startingAt: 0) + "  " + mac + "\n"
+            }
+            if sorted.isEmpty {
+                out += "（未发现存活主机）\n"
+            }
+            DispatchQueue.main.async {
+                self.hostOut.string = out
+                self.hostBusy = false
+                self.hostBtn.isEnabled = true
             }
         }
     }
