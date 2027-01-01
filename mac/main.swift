@@ -2,7 +2,7 @@ import Cocoa
 import IOKit.pwr_mgt
 
 /// 程序版本号；免密授权与版本绑定，换版本后需要重新授权
-let AppVersion = "2.3"
+let AppVersion = "2.4"
 
 // ==================== 数据模型 ====================
 
@@ -3002,6 +3002,69 @@ enum HostScan {
         return alive
     }
 
+    // ---- MAC 厂商（OUI）判断 ----
+
+    private static var ouiMap: [String: String]? = nil
+    private static let ouiLock = NSLock()
+
+    /// 读取随包的 OUI 表（Resources/oui.csv，每行：6 位十六进制前缀<TAB>厂商名）
+    private static func ouiTable() -> [String: String] {
+        ouiLock.lock(); defer { ouiLock.unlock() }
+        if let m = ouiMap { return m }
+        var m: [String: String] = [:]
+        if let u = Bundle.main.url(forResource: "oui", withExtension: "csv"),
+           let text = try? String(contentsOf: u, encoding: .utf8) {
+            for raw in text.split(separator: "\n") {
+                let line = String(raw)
+                guard let tab = line.firstIndex(of: "\t") else { continue }
+                let k = String(line[..<tab]).trimmingCharacters(in: .whitespaces).uppercased()
+                let v = String(line[line.index(after: tab)...]).trimmingCharacters(in: .whitespaces)
+                if k.count == 6 && !v.isEmpty { m[k] = v }
+            }
+        }
+        ouiMap = m
+        return m
+    }
+
+    /// 补齐被缩写的 MAC（macOS 的 arp 会省掉前导 0，如 4:a1:51:2c:e5:9c → 04:a1:51:2c:e5:9c），
+    /// 也兼容 001c.4212.3456 这种点分写法；统一输出 6 段大写冒号格式，无法识别返回空串
+    static func normalizeMAC(_ mac: String) -> String {
+        let s = mac.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        let parts = s.components(separatedBy: CharacterSet(charactersIn: ":-")).filter { !$0.isEmpty }
+        var octets: [String] = []
+        if parts.count == 3 && parts.allSatisfy({ $0.count == 4 }) {
+            for p in parts {
+                let c = Array(p.uppercased())
+                octets.append(String(c[0..<2])); octets.append(String(c[2..<4]))
+            }
+        } else if parts.count == 6 {
+            for p in parts {
+                let t = p.uppercased()
+                octets.append(t.count == 1 ? "0" + t : t)
+            }
+        } else {
+            let h = Array(s.uppercased())
+            if h.count == 12 {
+                for i in stride(from: 0, to: 12, by: 2) { octets.append(String(h[i..<(i + 2)])) }
+            }
+        }
+        guard octets.count == 6,
+              octets.allSatisfy({ $0.count == 2 && $0.allSatisfy({ $0.isHexDigit }) }) else { return "" }
+        return octets.joined(separator: ":")
+    }
+
+    /// 由 MAC 判断厂商：组播 / 本地管理（随机）地址给出说明，其余查 OUI 表；查不到返回空串
+    static func vendor(forMAC mac: String) -> String {
+        let norm = normalizeMAC(mac)
+        guard norm.count == 17 else { return "" }
+        let hex = norm.replacingOccurrences(of: ":", with: "")
+        guard let firstByte = UInt8(hex.prefix(2), radix: 16) else { return "" }
+        if (firstByte & 0x01) != 0 { return "组播地址" }
+        if (firstByte & 0x02) != 0 { return "本地随机 MAC" }
+        return ouiTable()[String(hex.prefix(6))] ?? ""
+    }
+
     /// 读 ARP 表：IP → MAC
     static func arpTable() -> [String: String] {
         // 必须用 -n（数字模式）：arp -a 会对表里查不到名字的条目做反查 DNS，在部分网络下会卡 90 秒以上甚至拿不到结果
@@ -3024,8 +3087,11 @@ enum HostScan {
                   let at = line.range(of: " at ") else { continue }
             let ip = String(line[line.index(after: open)..<close])
             let rest = line[at.upperBound...]
-            let mac = rest.split(separator: " ").first.map(String.init) ?? ""
-            if mac.contains(":") { map[ip] = mac }
+            let rawMac = rest.split(separator: " ").first.map(String.init) ?? ""
+            if rawMac.contains(":") {
+                let nm = normalizeMAC(rawMac)
+                map[ip] = nm.isEmpty ? rawMac : nm
+            }
         }
         return map
     }
@@ -3200,7 +3266,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     var hostStatus: NSTextField!
     var hostExportBtn: NSButton!
     var hostBusy = false
-    var hostHits: [(ip: String, ms: Double, mac: String)] = []
+    var hostHits: [(ip: String, ms: Double, mac: String, vendor: String)] = []
     var hostScanNote = ""
 
     // 回车即执行：输入框 → 动作
@@ -4141,7 +4207,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         let (s, t) = outBox(16, 16, 828, H - 108)
         hostOut = t
         hostOut.string = """
-        主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延与 MAC，可导出 CSV。
+        主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延、MAC 与厂商，可导出 CSV。
 
         目标写法（留空 = 扫描当前网段）：
           192.168.1.0/24                      网段（CIDR）
@@ -4206,20 +4272,26 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             }
             let elapsed = Date().timeIntervalSince(started)
             let sec = String(format: "%.1f", elapsed)
-            var hits: [(ip: String, ms: Double, mac: String)] = []
-            for h in sorted { hits.append((h.ip, h.ms, macs[h.ip] ?? "")) }
+            var hits: [(ip: String, ms: Double, mac: String, vendor: String)] = []
+            for h in sorted {
+                let mac = macs[h.ip] ?? ""
+                hits.append((h.ip, h.ms, mac, mac.isEmpty ? "" : HostScan.vendor(forMAC: mac)))
+            }
 
             var out = "扫描范围：\(t.note)\n"
             out += "共 \(total) 个地址，存活 \(hits.count) 台，用时 \(sec)s\n\n"
             if hits.isEmpty {
                 out += "（未发现存活主机）\n"
             } else {
-                out += "  IP 地址            时延       MAC 地址\n"
-                out += "  " + String(repeating: "─", count: 58) + "\n"
+                out += "  IP 地址            时延       MAC 地址           厂商\n"
+                out += "  " + String(repeating: "─", count: 74) + "\n"
                 for h in hits {
                     let ipCol = h.ip.padding(toLength: 15, withPad: " ", startingAt: 0)
                     let msCol = String(format: "%6.1f ms", h.ms)
-                    out += "  ✅  " + ipCol + "  " + msCol + "   " + (h.mac.isEmpty ? "—" : h.mac) + "\n"
+                    let macCol = (h.mac.isEmpty ? "—" : h.mac).padding(toLength: 17, withPad: " ", startingAt: 0)
+                    var ven = h.vendor.isEmpty ? "—" : h.vendor
+                    if ven.count > 32 { ven = String(ven.prefix(31)) + "…" }
+                    out += "  ✅  " + ipCol + "  " + msCol + "   " + macCol + "  " + ven + "\n"
                 }
             }
             out += "\n—— 扫描完成：存活 \(hits.count) 台，用时 \(sec)s ——\n"
@@ -4248,9 +4320,10 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         panel.nameFieldStringValue = "主机扫描_\(df.string(from: Date())).csv"
         panel.allowedFileTypes = ["csv"]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        var csv = "\u{FEFF}IP,时延(ms),MAC,状态\n"
+        var csv = "\u{FEFF}IP,时延(ms),MAC,厂商,状态\n"
         for h in hostHits {
-            csv += "\(h.ip),\(String(format: "%.1f", h.ms)),\(h.mac),存活\n"
+            let ven = h.vendor.replacingOccurrences(of: ",", with: " ")
+            csv += "\(h.ip),\(String(format: "%.1f", h.ms)),\(h.mac),\(ven),存活\n"
         }
         do {
             try csv.write(to: url, atomically: true, encoding: .utf8)

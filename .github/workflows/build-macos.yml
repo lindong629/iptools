@@ -22,13 +22,13 @@ jobs:
 
       - name: Package zip
         working-directory: mac
-        run: ditto -c -k --sequesterRsrc --keepParent "IP切换器.app" "../IPSwitcher-mac-2.3.zip"
+        run: ditto -c -k --sequesterRsrc --keepParent "IP切换器.app" "../IPSwitcher-mac-2.4.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IPSwitcher-mac-2.3
-          path: IPSwitcher-mac-2.3.zip
+          name: IPSwitcher-mac-2.4
+          path: IPSwitcher-mac-2.4.zip
 
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -37,9 +37,9 @@ jobs:
           name: IP 切换器
           body: |
             由 GitHub Actions 自动构建：
-            - macOS：IPSwitcher-mac-2.3.zip（解压得到 .app）
-            - Windows：IPSwitcher-windows-v2.3.zip（单文件 exe）
-          files: IPSwitcher-mac-2.3.zip
+            - macOS：IPSwitcher-mac-2.4.zip（解压得到 .app）
+            - Windows：IPSwitcher-windows-v2.4.zip（单文件 exe）
+          files: IPSwitcher-mac-2.4.zip
 
       - name: Prune stale release assets
         if: startsWith(github.ref, 'refs/tags/')
@@ -50,6 +50,6 @@ jobs:
           rel=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/${{ github.ref_name }}")
           rid=$(echo "$rel" | jq -r '.id')
           echo "release id=$rid"
-          echo "$rel" | jq -r '.assets[] | select(.name != "IPSwitcher-mac-2.3.zip" and .name != "IPSwitcher-windows-v2.3.zip") | .id' | while read -r aid; do
+          echo "$rel" | jq -r '.assets[] | select(.name != "IPSwitcher-mac-2.4.zip" and .name != "IPSwitcher-windows-v2.4.zip") | .id' | while read -r aid; do
             [ -n "$aid" ] && curl -s -X DELETE -H "Authorization: Bearer $GH_TOKEN" "$api/releases/assets/$aid" && echo "deleted stale asset $aid"
           done

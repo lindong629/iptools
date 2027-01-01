@@ -9,7 +9,7 @@ namespace IpSwitcher
 {
     public class MainForm : Form
     {
-        public const string AppVersion = "2.3";
+        public const string AppVersion = "2.4";
         ComboBox cboAdapter;
         TextBox txtStatus;
         ListView lv;

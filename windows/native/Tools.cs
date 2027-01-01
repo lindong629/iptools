@@ -896,12 +896,119 @@ namespace IpSwitcher
                         string mac = f[1].ToLowerInvariant();
                         if (mac.IndexOf('-') < 0 && mac.IndexOf(':') < 0) continue;
                         if (mac.StartsWith("ff-") || mac.StartsWith("ff:") || mac.StartsWith("01-00-5e") || mac.StartsWith("01:00:5e")) continue;
-                        map[IpUtil.ToText(v.Value)] = mac;
+                        string nm = NormalizeMac(mac);
+                        map[IpUtil.ToText(v.Value)] = nm.Length > 0 ? nm : mac;
                     }
                 }
             }
             catch { }
             return map;
+        }
+        // ===== MAC 厂商（OUI）判断 =====
+        static Dictionary<string, string> ouiMap = null;
+        static readonly object ouiLock = new object();
+
+        // 读取 OUI 表（嵌入资源 oui.csv，每行：6 位十六进制前缀<TAB>厂商名；也支持 exe 同目录 oui.csv）
+        static Dictionary<string, string> OuiTable()
+        {
+            lock (ouiLock)
+            {
+                if (ouiMap != null) return ouiMap;
+                Dictionary<string, string> m = new Dictionary<string, string>();
+                try
+                {
+                    Stream s = null;
+                    try
+                    {
+                        System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                        s = asm.GetManifestResourceStream("oui.csv");
+                    }
+                    catch { }
+                    if (s == null)
+                    {
+                        try
+                        {
+                            string dir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                            string fp = Path.Combine(dir, "oui.csv");
+                            if (File.Exists(fp)) s = File.OpenRead(fp);
+                        }
+                        catch { }
+                    }
+                    if (s != null)
+                    {
+                        using (s)
+                        using (StreamReader rd = new StreamReader(s, Encoding.UTF8))
+                        {
+                            string line;
+                            while ((line = rd.ReadLine()) != null)
+                            {
+                                int tab = line.IndexOf('\t');
+                                if (tab <= 0) continue;
+                                string k = line.Substring(0, tab).Trim().ToUpperInvariant();
+                                string v = line.Substring(tab + 1).Trim();
+                                if (k.Length == 6 && v.Length > 0) m[k] = v;
+                            }
+                        }
+                    }
+                }
+                catch { }
+                ouiMap = m;
+                return m;
+            }
+        }
+
+        // 补齐被缩写的 MAC（有的来源会省掉前导 0，如 4:a1:51:2c:e5:9c → 04:A1:51:2C:E5:9C），
+        // 也兼容 001c.4212.3456 点分写法；统一输出 6 段大写冒号格式，无法识别返回空串
+        public static string NormalizeMac(string mac)
+        {
+            if (string.IsNullOrEmpty(mac)) return "";
+            string s = mac.Trim();
+            string[] parts = s.Split(new char[] { ':', '-', '.' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> octets = new List<string>();
+            if (parts.Length == 3 && parts[0].Length == 4 && parts[1].Length == 4 && parts[2].Length == 4)
+            {
+                string h = (parts[0] + parts[1] + parts[2]).ToUpperInvariant();
+                octets.Add(h.Substring(0, 2)); octets.Add(h.Substring(2, 2)); octets.Add(h.Substring(4, 2));
+                octets.Add(h.Substring(6, 2)); octets.Add(h.Substring(8, 2)); octets.Add(h.Substring(10, 2));
+            }
+            else if (parts.Length == 6)
+            {
+                foreach (string p in parts)
+                {
+                    string t = p.Trim().ToUpperInvariant();
+                    if (t.Length == 0 || t.Length > 2) return "";
+                    octets.Add(t.Length == 1 ? "0" + t : t);
+                }
+            }
+            else
+            {
+                string h = s.ToUpperInvariant();
+                if (h.Length == 12)
+                {
+                    for (int i = 0; i < 12; i += 2) octets.Add(h.Substring(i, 2));
+                }
+            }
+            if (octets.Count != 6) return "";
+            foreach (string o in octets)
+            {
+                if (o.Length != 2 || !Uri.IsHexDigit(o[0]) || !Uri.IsHexDigit(o[1])) return "";
+            }
+            return string.Join(":", octets.ToArray());
+        }
+
+        // 由 MAC 判断厂商：组播 / 本地管理（随机）地址给出说明，其余查 OUI 表；查不到返回空串
+        public static string OuiVendor(string mac)
+        {
+            string norm = NormalizeMac(mac);
+            if (norm.Length != 17) return "";
+            string hex = norm.Replace(":", "");
+            byte firstByte;
+            if (!byte.TryParse(hex.Substring(0, 2), System.Globalization.NumberStyles.HexNumber,
+                                System.Globalization.CultureInfo.InvariantCulture, out firstByte)) return "";
+            if ((firstByte & 0x01) != 0) return "组播地址";
+            if ((firstByte & 0x02) != 0) return "本地随机 MAC";
+            string v;
+            return OuiTable().TryGetValue(hex.Substring(0, 6), out v) ? v : "";
         }
     }
 
@@ -1432,7 +1539,7 @@ namespace IpSwitcher
 
             TextBox outBox = Output(12, 74, 838, 474);
             p.Controls.Add(outBox);
-            outBox.Text = "主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延与 MAC，可导出 CSV。\r\n\r\n" +
+            outBox.Text = "主机存活扫描：并发 Ping 网段内地址，显示每台存活主机的时延、MAC 与厂商，可导出 CSV。\r\n\r\n" +
                           "目标写法（留空 = 扫描当前网段）：\r\n" +
                           "  192.168.1.0/24                      网段（CIDR）\r\n" +
                           "  192.168.1.1-192.168.1.254            地址范围\r\n" +
@@ -1461,11 +1568,12 @@ namespace IpSwitcher
                     dlg.FileName = "主机扫描_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv";
                     if (dlg.ShowDialog() != DialogResult.OK) return;
                     StringBuilder csv = new StringBuilder();
-                    csv.AppendLine("IP,时延(ms),MAC,状态");
+                    csv.AppendLine("IP,时延(ms),MAC,厂商,状态");
                     foreach (HostHit h in lastHits)
                     {
                         string mac = lastMacs.ContainsKey(h.Ip) ? lastMacs[h.Ip] : "";
-                        csv.AppendLine(h.Ip + "," + h.Ms + "," + mac + ",存活");
+                        string ven = mac.Length > 0 ? HostScan.OuiVendor(mac).Replace(",", " ") : "";
+                        csv.AppendLine(h.Ip + "," + h.Ms + "," + mac + "," + ven + ",存活");
                     }
                     try
                     {
@@ -1544,14 +1652,18 @@ namespace IpSwitcher
                     }
                     else
                     {
-                        sb.AppendLine("  IP 地址            时延       MAC 地址");
-                        sb.AppendLine("  " + new string('─', 58));
+                        sb.AppendLine("  IP 地址            时延       MAC 地址           厂商");
+                        sb.AppendLine("  " + new string('─', 74));
                         foreach (HostHit h in alive)
                         {
                             string mac = macs.ContainsKey(h.Ip) ? macs[h.Ip] : "";
+                            string ven = mac.Length > 0 ? HostScan.OuiVendor(mac) : "";
+                            if (ven.Length == 0) ven = "—";
+                            else if (ven.Length > 32) ven = ven.Substring(0, 31) + "…";
                             string ipCol = Ui.PadRight(h.Ip, 16);
                             string msCol = (h.Ms + " ms").PadLeft(8);
-                            sb.AppendLine("  ✅  " + ipCol + "  " + msCol + "   " + (mac.Length > 0 ? mac : "—"));
+                            string macCol = Ui.PadRight(mac.Length > 0 ? mac : "—", 17);
+                            sb.AppendLine("  ✅  " + ipCol + "  " + msCol + "   " + macCol + "  " + ven);
                         }
                     }
                     sb.AppendLine();

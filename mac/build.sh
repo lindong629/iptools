@@ -14,6 +14,7 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp "$APP_NAME" "$BUNDLE/Contents/MacOS/$APP_NAME"
 [ -f AppIcon.icns ] && cp AppIcon.icns "$BUNDLE/Contents/Resources/AppIcon.icns"
+[ -f ../data/oui.csv ] && cp ../data/oui.csv "$BUNDLE/Contents/Resources/oui.csv"
 
 cat > "$BUNDLE/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,8 +25,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<'EOF'
 	<key>CFBundleDisplayName</key><string>IP 切换器</string>
 	<key>CFBundleExecutable</key><string>IP切换器</string>
 	<key>CFBundleIdentifier</key><string>com.lindong.ipswitcher</string>
-	<key>CFBundleVersion</key><string>2.3</string>
-	<key>CFBundleShortVersionString</key><string>2.3</string>
+	<key>CFBundleVersion</key><string>2.4</string>
+	<key>CFBundleShortVersionString</key><string>2.4</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>

@@ -1,9 +1,9 @@
-# IP 切换器（macOS 2.3）
+# IP 切换器（macOS 2.4）
 
 一个本地小工具：**自动识别当前活动网卡**，把预定义好的网络场景一键应用上去。
 支持自动获取 / 静态设置、多套场景方案、自定义配置名称，字段含 IP、掩码、网关、DNS、搜索域，以及**独立的 PAC 自动代理模块**。
 
-> Windows 版（v2.3，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
+> Windows 版（v2.4，C# / WinForms）见 [`windows/README.md`](../windows/README.md)；修改网络配置需要每次 UAC 授权。
 
 ---
 
@@ -175,7 +175,13 @@ mac/IP切换器 --ssh-roundtrip ~/.ssh/config        # 只读校对真实配置�
 
 ## 八、Windows 版
 
-Windows 版（v2.3，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+Windows 版（v2.4，C# / WinForms，.NET Framework 4.x）源码与说明见 [`windows/README.md`](../windows/README.md)。
+
+## v2.4 变更
+
+- 主机扫描新增「厂商」列：按内置 OUI 表（`data/oui.csv`，随 app 打包到 Resources）判断 MAC 厂商；本地随机 / 组播地址单独标注。
+- MAC 自动补齐：`arp` 会省掉前导 0（如 `4:a1:51:2c:e5:9c` → `04:A1:51:2C:E5:9C`），解析时统一补齐并大写，同时兼容 `001c.4212.3456` 点分格式。
+- CSV 导出新增「厂商」列。
 
 ## v2.3 变更
 
