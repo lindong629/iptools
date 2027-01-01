@@ -1551,7 +1551,7 @@ namespace IpSwitcher
                             string mac = macs.ContainsKey(h.Ip) ? macs[h.Ip] : "";
                             string ipCol = Ui.PadRight(h.Ip, 16);
                             string msCol = (h.Ms + " ms").PadLeft(8);
-                            sb.AppendLine("  ✅  " + ipCol + "  " + msCol + "   " + mac);
+                            sb.AppendLine("  ✅  " + ipCol + "  " + msCol + "   " + (mac.Length > 0 ? mac : "—"));
                         }
                     }
                     sb.AppendLine();

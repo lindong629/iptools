@@ -4180,7 +4180,7 @@ final class ToolsWindow: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
                 for h in hits {
                     let ipCol = h.ip.padding(toLength: 15, withPad: " ", startingAt: 0)
                     let msCol = String(format: "%6.1f ms", h.ms)
-                    out += "  ✅  " + ipCol + "  " + msCol + "   " + h.mac + "\n"
+                    out += "  ✅  " + ipCol + "  " + msCol + "   " + (h.mac.isEmpty ? "—" : h.mac) + "\n"
                 }
             }
             out += "\n—— 扫描完成：存活 \(hits.count) 台，用时 \(sec)s ——\n"
